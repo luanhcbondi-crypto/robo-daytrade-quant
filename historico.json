@@ -1,6 +1,6 @@
 {
-  "atualizado_em": "2026-11-27T23:11:55.178933-03:00",
-  "ultimo_update_id": 851457024,
+  "atualizado_em": "2026-11-28T15:23:35.339727-03:00",
+  "ultimo_update_id": 851457034,
   "sinais": [
     {
       "chave": "PETR4::VENDA::1d",
@@ -87,28 +87,6 @@
         {
           "autor": "Analista Quant (Você)",
           "texto": "Fala, PEREGR1NO! Treinar o quê, rapaz? O fluxo institucional e o price action raiz não precisam de treino, só de leitura cirúrgica.\n\nGGBR4 (Swing Trade - LONG) a R$ 25,89. O preço busca o Golden Pocket em R$ 25,14 e respeita o suporte consolidado em R$ 25,41, apoiado pela EMA 9 &gt; EMA 21 &gt; SMA 200 e VWMA.\n• Gatilho: Compra na retração atual.\n• Stop Técnico: R$ 23,96.\n• Alvos: R$ 26,45 (Parcia"
-        }
-      ]
-    },
-    "940774738": {
-      "ultimo_ts": 1795801532.564324,
-      "ultimo_simbolo": "GGBR4",
-      "mensagens": [
-        {
-          "autor": "PEREGR1NO",
-          "texto": "/start"
-        },
-        {
-          "autor": "Analista Quant (Você)",
-          "texto": "Fala, PEREGR1NO! Tudo certo? Tô monitorando o mercado inteiro em tempo real com Duas IAs (Motor XGBoost Quantitativo + Gemini) pra Position Trade (baseado em Suportes e Resistências bem consolidados e pensado pra quem opera com pouca grana).\n\nEu analiso Ações da B3 no Fracionário (onde você compra de 1 em 1 ação com a letra F no final, tipo ITSA4F, BBAS3F, PETR4F), Criptomoedas, Ouro (XAUUSD), Dól"
-        },
-        {
-          "autor": "PEREGR1NO",
-          "texto": "3 melhores oportunidades de Position Trade"
-        },
-        {
-          "autor": "Analista Quant (Você)",
-          "texto": "Fala, PEREGR1NO! Vamos direto ao ponto com o nosso mapa de Position Trade focado em quem tem pouca grana e quer fazer o dinheiro trabalhar a médio e longo prazo sem girar a carteira todo dia. Analisando os três principais ativos do momento, começamos pela GGBR4 na B3, que está cotada a R$ 26,53 e apresenta um viés de alta com excelente probabilidade pelo nosso motor XGBoost. Como o foco aqui é o m"
         }
       ]
     }
