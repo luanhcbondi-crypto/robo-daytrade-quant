@@ -1,55 +1,6 @@
 {
-  "atualizado_em": "2026-11-30T10:40:03.768218-03:00",
-  "ultimo_update_id": 851457039,
-  "sinais": [
-    {
-      "chave": "PETR4::VENDA::1d",
-      "simbolo": "PETR4",
-      "direcao": "VENDA",
-      "intervalo": "1d",
-      "modalidade": "POSITION TRADE",
-      "entrada": 41.63,
-      "stop_loss": 46.17,
-      "alvo_1": 34.81,
-      "alvo_2": 32.54,
-      "alvo_3": 28.0,
-      "gatilho_breakeven": 34.81,
-      "score_quant": 100,
-      "nota_ia": 95,
-      "ts": 1795801325.409931
-    },
-    {
-      "chave": "XAUUSD::VENDA::1d",
-      "simbolo": "XAUUSD",
-      "direcao": "VENDA",
-      "intervalo": "1d",
-      "modalidade": "POSITION TRADE",
-      "entrada": 3635.16,
-      "stop_loss": 3896.75,
-      "alvo_1": 3242.79,
-      "alvo_2": 3112.0,
-      "alvo_3": 2850.42,
-      "gatilho_breakeven": 3242.79,
-      "score_quant": 100,
-      "nota_ia": 92,
-      "ts": 1795801337.935416
-    },
-    {
-      "chave": "NVDC34::VENDA::1d",
-      "simbolo": "NVDC34",
-      "direcao": "VENDA",
-      "intervalo": "1d",
-      "modalidade": "POSITION TRADE",
-      "entrada": 17.21,
-      "stop_loss": 20.56,
-      "alvo_1": 12.18,
-      "alvo_2": 10.51,
-      "alvo_3": 7.16,
-      "gatilho_breakeven": 12.18,
-      "score_quant": 100,
-      "nota_ia": 90,
-      "ts": 1795801341.397975
-    }
-  ],
+  "atualizado_em": "2026-12-01T01:14:59.285890-03:00",
+  "ultimo_update_id": 851457045,
+  "sinais": [],
   "conversas_chat": {}
 }
