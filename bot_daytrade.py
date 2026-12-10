@@ -104,6 +104,13 @@ VARREDURA_AUTOMATICA_ATIVA = (os.environ.get("AUTO_SCAN_ENABLED") or "false").st
     "sim",
     "yes",
 )
+# Por padrão NÃO gasta tokens de IA no chat (100% matemática local: 10 anos + Esperança Matemática + Teoria dos Jogos)
+USAR_GEMINI_NO_CHAT = (os.environ.get("USE_GEMINI_CHAT") or "false").strip().lower() in (
+    "1",
+    "true",
+    "sim",
+    "yes",
+)
 
 TZ_BRT = dt.timezone(dt.timedelta(hours=-3))
 
@@ -137,7 +144,11 @@ _MODELOS_DEGRADADOS_SESSAO: Set[str] = set()
 
 _CACHE_SNAPSHOT_CICLO: Dict[str, Tuple[float, Any]] = {}
 _CACHE_VELAS_REAIS: Dict[str, Tuple[float, List[Tuple[float, float, float, float, float, float]]]] = {}
+_CACHE_HISTORICO_10A: Dict[str, Tuple[float, List[Tuple[float, float, float, float, float, float]], str]] = {}
 _CACHE_TTL_SEGUNDOS = 60.0
+_CACHE_10A_TTL_SEGUNDOS = 1800.0
+_RADAR_PADROES_10A: Dict[str, Tuple[float, float, str, Any, Any, bool, str]] = {}
+_IDX_CURSOR_RADAR_10A: int = 0
 _ULTIMA_REQ_TV_TS: float = 0.0
 _PRIMEIRO_POLL_SESSAO: bool = True
 
@@ -426,6 +437,26 @@ REGEX_PEDIDO_RECOMENDACAO = re.compile(
 
 
 @dataclass
+class ResultadoQuant10Anos:
+    nome_padrao: str = "Em análise"
+    anos_analisados: float = 10.0
+    total_velas_10a: int = 0
+    ocorrencias_similares: int = 0
+    win_rate_pct: float = 50.0
+    ganho_medio_r: float = 1.5
+    perda_media_r: float = 1.0
+    esperanca_matematica_r: float = 0.0
+    payoff_risco_retorno: float = 1.5
+    win_rate_minimo_empate: float = 40.0
+    prob_violinada_pct: float = 25.0
+    estrategia_teoria_jogos: str = "🟡 AGUARDAR PULLBACK"
+    utilidade_entrar_r: float = 0.0
+    utilidade_pullback_r: float = 0.0
+    kelly_seguro_pct: float = 0.0
+    vantagem_estatistica: bool = False
+
+
+@dataclass
 class SnapshotIndicadores:
     simbolo: str
     exchange: str
@@ -495,6 +526,7 @@ class SnapshotIndicadores:
     fonte_velas_reais: str = ""
     # Lista de velas reais: (timestamp_unix, open, high, low, close, volume)
     velas_reais: List[Tuple[float, float, float, float, float, float]] = field(default_factory=list)
+    quant_10a: Optional[ResultadoQuant10Anos] = None
 
 
 @dataclass
@@ -507,6 +539,8 @@ class PlanoRisco:
     alvo_1: float
     alvo_2: float
     alvo_3: float
+    rr_alvo_1: float = 1.5
+    rr_alvo_2: float = 2.5
     gatilho_breakeven: float = 0.0
     modalidade: str = "SWING TRADE"
     horizonte_estimado: str = "3 a 15 dias úteis"
@@ -594,6 +628,8 @@ def _agregar_velas_bloco(
         return velas
     agregadas: List[Tuple[float, float, float, float, float, float]] = []
     resto = len(velas) % fator
+    inicio = resto if resto == 0 else 0
+    # Agrupa mantendo o último bloco alinhado às velas mais recentes
     blocos: List[List[Tuple[float, float, float, float, float, float]]] = []
     if resto > 0:
         blocos.append(velas[:resto])
@@ -620,7 +656,7 @@ def obter_velas_reais_mercado(
     """Busca velas OHLCV 100% REAIS (timestamp, open, high, low, close, volume) de fontes globais
     que funcionam sem bloqueio no GitHub Actions (EUA):
       - Cripto: Binance Vision Public Data CDN -> CryptoCompare -> Yahoo Finance -> Binance Spot
-      - B3 / Índice / Dólar / Ouro / BDRs: Yahoo Finance query2 -> query1 -> Stooq CSV
+      - B3 / Índice / Dólar / Ouro / BDRs: Yahoo Finance query2 -> query1 -> Brapi -> Stooq CSV
     JAMAIS gera velas falsas ou curvas senoidais genéricas.
     """
     tf = (intervalo_str or "1d").lower().strip()
@@ -668,6 +704,7 @@ def obter_velas_reais_mercado(
                 velas.clear()
 
         if len(velas) < 20:
+            # Fallback Cripto 2: CryptoCompare Public OHLCV (100% liberado em servidores dos EUA)
             moeda_base = ativo.simbolo.upper()[:-4] if ativo.simbolo.upper().endswith("USDT") else ativo.simbolo.upper()
             mapa_cc = {
                 "5m": ("histominute", 5),
@@ -704,7 +741,7 @@ def obter_velas_reais_mercado(
             except Exception:
                 velas.clear()
 
-    # 2. B3, MINI-ÍNDICE, DÓLAR, OURO, BDRs (e Fallback Cripto): Yahoo Finance v8 (query2 + query1)
+    # 2. B3, MINI-ÍNDICE, DÓLAR, OURO, BDRs (e Fallback Cripto 3): Yahoo Finance v8 (query2 + query1)
     if len(velas) < 20:
         yf_sym = _mapear_simbolo_yahoo(ativo)
         simbolos_yf = [yf_sym]
@@ -759,6 +796,7 @@ def obter_velas_reais_mercado(
                         v = _num(vols[i] if i < len(vols) else 0.0)
                         brutas.append((ts_i, o, h, l, c, max(v, 0.0)))
 
+                    # Garante que o preço regularMarketPrice mais recente esteja sincronizado na última vela
                     meta_yf = res0.get("meta") or {}
                     preco_live_yf = _num(meta_yf.get("regularMarketPrice"))
                     if brutas and preco_live_yf > 0:
@@ -781,10 +819,18 @@ def obter_velas_reais_mercado(
                 except Exception:
                     velas.clear()
 
-    # 3. Fallback Diário/Semanal Stooq CSV
+    # 3. Fallback Diário/Semanal Stooq CSV (para B3, Forex e Ouro caso Yahoo oscile)
     if len(velas) < 15 and tf in ("1d", "1w"):
         s_up = ativo.simbolo.upper()
-        stooq_sym = "^bvp" if s_up == "IBOV" else (f"{s_up.lower()}.br" if ativo.screener == "brazil" else s_up.lower())
+        stooq_sym = (
+            "^bvp"
+            if s_up == "IBOV"
+            else (
+                f"{s_up.lower()}.br"
+                if ativo.screener == "brazil"
+                else s_up.lower()
+            )
+        )
         int_stq = "w" if tf == "1w" else "d"
         try:
             resp_stq = requests.get(
@@ -858,10 +904,10 @@ def _calc_rsi_wilder_serie(closes: List[float], periodo: int = 14) -> List[float
     return rsis
 
 
-def _calc_atr_wilder(highs: List[float], lows: List[float], closes: List[float], periodo: int = 14) -> float:
+def _calc_atr_wilder_serie(highs: List[float], lows: List[float], closes: List[float], periodo: int = 14) -> List[float]:
     n = len(closes)
     if n == 0:
-        return 0.0
+        return []
     trs: List[float] = [max(highs[0] - lows[0], closes[0] * 0.004)]
     for i in range(1, n):
         tr = max(
@@ -870,16 +916,179 @@ def _calc_atr_wilder(highs: List[float], lows: List[float], closes: List[float],
             abs(lows[i] - closes[i - 1]),
         )
         trs.append(tr)
-    p = min(periodo, len(trs))
-    atr = sum(trs[:p]) / float(max(p, 1))
-    for tr in trs[p:]:
-        atr = (atr * (periodo - 1) + tr) / float(periodo)
-    return max(atr, closes[-1] * 0.003)
+    p = min(periodo, n)
+    media_inicial = sum(trs[:p]) / float(max(p, 1))
+    atrs = [max(media_inicial, closes[i] * 0.003) for i in range(p)]
+    atr_atual = media_inicial
+    for i in range(p, n):
+        atr_atual = (atr_atual * (periodo - 1) + trs[i]) / float(periodo)
+        atrs.append(max(atr_atual, closes[i] * 0.003))
+    return atrs
+
+
+def _calc_atr_wilder(highs: List[float], lows: List[float], closes: List[float], periodo: int = 14) -> float:
+    serie = _calc_atr_wilder_serie(highs, lows, closes, periodo)
+    return serie[-1] if serie else 0.0
+
+
+def obter_historico_10_anos(
+    ativo: AtivoMonitorado,
+) -> Tuple[List[Tuple[float, float, float, float, float, float]], str]:
+    """Busca 10 ANOS completos de dados históricos reais ( ~2.520 a 3.650 velas diárias OHLCV )
+    com cache de 30 minutos para alimentar o motor de padrões, Esperança Matemática e Teoria dos Jogos.
+    """
+    chave = f"{ativo.exchange}:{ativo.simbolo}:10Y"
+    agora_m = time.monotonic()
+    if chave in _CACHE_HISTORICO_10A:
+        ts_c, velas_c, fonte_c = _CACHE_HISTORICO_10A[chave]
+        if (agora_m - ts_c) <= _CACHE_10A_TTL_SEGUNDOS and len(velas_c) >= 40:
+            return velas_c, fonte_c
+
+    if not hasattr(requests, "get"):
+        return [], ""
+
+    velas: List[Tuple[float, float, float, float, float, float]] = []
+    fonte = ""
+
+    # 1. Yahoo Finance v8 (range=10y, interval=1d): retorna 10 anos em 1 requisição para B3, WIN/IBOV, WDO, Ouro, BDRs e Cripto
+    yf_sym = _mapear_simbolo_yahoo(ativo)
+    simbolos_yf = [yf_sym]
+    if ativo.simbolo.upper() == "XAUUSD":
+        simbolos_yf.append("XAUUSD=X")
+    elif ativo.simbolo.upper() == "XAGUSD":
+        simbolos_yf.append("XAGUSD=X")
+
+    for sym_try in simbolos_yf:
+        if len(velas) >= 200:
+            break
+        for host_yf in ("query2.finance.yahoo.com", "query1.finance.yahoo.com"):
+            try:
+                resp_yf = requests.get(
+                    f"https://{host_yf}/v8/finance/chart/{sym_try}",
+                    params={"interval": "1d", "range": "10y", "includePrePost": "false"},
+                    headers=_HEADERS_NAVEGADOR,
+                    timeout=9,
+                )
+                if resp_yf.status_code != 200:
+                    continue
+                res0 = ((resp_yf.json() or {}).get("chart", {}).get("result") or [{}])[0] or {}
+                timestamps = res0.get("timestamp") or []
+                q0 = ((res0.get("indicators", {}).get("quote") or [{}])[0]) or {}
+                opens = q0.get("open") or []
+                highs = q0.get("high") or []
+                lows = q0.get("low") or []
+                closes = q0.get("close") or []
+                vols = q0.get("volume") or []
+                n_pts = min(len(closes), len(opens), len(highs), len(lows))
+                coletadas: List[Tuple[float, float, float, float, float, float]] = []
+                for i in range(n_pts):
+                    c = _num(closes[i])
+                    if c <= 0:
+                        continue
+                    ts_i = _num(timestamps[i] if i < len(timestamps) else 0.0)
+                    o = _num(opens[i], c)
+                    h = max(_num(highs[i], c), o, c)
+                    l = min(_num(lows[i], c), o, c)
+                    v = _num(vols[i] if i < len(vols) else 0.0)
+                    coletadas.append((ts_i, o, h, l, c, max(v, 0.0)))
+                if len(coletadas) >= 40:
+                    velas = coletadas
+                    fonte = "Yahoo Finance 10Y"
+                    break
+            except Exception:
+                velas.clear()
+
+    # 2. Cripto Multi-Página Binance Vision CDN (até 4x1000 = 4.000 dias ~ 10,9 anos)
+    if ativo.screener == "crypto" and len(velas) < 365:
+        for base_url, nome_f in (
+            ("https://data-api.binance.vision/api/v3/klines", "Binance Vision 10Y"),
+            ("https://api.binance.com/api/v3/klines", "Binance 10Y"),
+        ):
+            blocos_paginados: List[List[Tuple[float, float, float, float, float, float]]] = []
+            end_time_ms: Optional[int] = None
+            menor_ts_anterior: Optional[int] = None
+            try:
+                for _ in range(4):
+                    params_b: Dict[str, Any] = {"symbol": ativo.simbolo.upper(), "interval": "1d", "limit": 1000}
+                    if end_time_ms is not None:
+                        params_b["endTime"] = end_time_ms
+                    resp_b = requests.get(base_url, params=params_b, headers=_HEADERS_NAVEGADOR, timeout=8)
+                    if resp_b.status_code != 200:
+                        break
+                    dados_k = resp_b.json() or []
+                    if not dados_k or not isinstance(dados_k, list):
+                        break
+                    ts_primeiro_ms = int(_num(dados_k[0][0])) if isinstance(dados_k[0], list) and dados_k[0] else 0
+                    if menor_ts_anterior is not None and ts_primeiro_ms >= menor_ts_anterior:
+                        break
+                    menor_ts_anterior = ts_primeiro_ms
+                    pagina: List[Tuple[float, float, float, float, float, float]] = []
+                    for k in dados_k:
+                        if isinstance(k, list) and len(k) >= 6:
+                            c = _num(k[4])
+                            if c > 0:
+                                o, h, l, v = _num(k[1], c), _num(k[2], c), _num(k[3], c), _num(k[5])
+                                pagina.append((_num(k[0]) / 1000.0, o, max(h, o, c), min(l, o, c), c, max(v, 0.0)))
+                    if not pagina:
+                        break
+                    blocos_paginados.append(pagina)
+                    if len(dados_k) < 1000 or ts_primeiro_ms <= 0:
+                        break
+                    end_time_ms = ts_primeiro_ms - 1
+                combinadas: List[Tuple[float, float, float, float, float, float]] = []
+                for bl in reversed(blocos_paginados):
+                    combinadas.extend(bl)
+                if len(combinadas) > len(velas) and len(combinadas) >= 40:
+                    velas = combinadas[-3655:]
+                    fonte = nome_f
+                    break
+            except Exception:
+                pass
+
+    # 3. Fallback Stooq 10 Anos CSV (B3, Forex e Metais)
+    if len(velas) < 200 and ativo.screener != "crypto":
+        s_up = ativo.simbolo.upper()
+        stooq_sym = "^bvp" if s_up == "IBOV" else (f"{s_up.lower()}.br" if ativo.screener == "brazil" else s_up.lower())
+        try:
+            resp_stq = requests.get(
+                "https://stooq.com/q/d/l/",
+                params={"s": stooq_sym, "i": "d"},
+                headers=_HEADERS_NAVEGADOR,
+                timeout=9,
+            )
+            if resp_stq.status_code == 200 and "Date,Open,High,Low,Close" in resp_stq.text:
+                linhas_csv = [ln.strip() for ln in resp_stq.text.splitlines() if ln.strip()][1:]
+                coletadas_stq: List[Tuple[float, float, float, float, float, float]] = []
+                for ln in linhas_csv[-2600:]:
+                    partes = ln.split(",")
+                    if len(partes) >= 5:
+                        c = _num(partes[4])
+                        if c <= 0:
+                            continue
+                        try:
+                            ts_d = dt.datetime.strptime(partes[0], "%Y-%m-%d").replace(tzinfo=TZ_BRT).timestamp()
+                        except Exception:
+                            ts_d = time.time()
+                        o, h, l = _num(partes[1], c), _num(partes[2], c), _num(partes[3], c)
+                        v = _num(partes[5]) if len(partes) >= 6 else 0.0
+                        coletadas_stq.append((ts_d, o, max(h, o, c), min(l, o, c), c, max(v, 0.0)))
+                if len(coletadas_stq) > len(velas) and len(coletadas_stq) >= 40:
+                    velas = coletadas_stq
+                    fonte = "Stooq 10Y"
+        except Exception:
+            pass
+
+    if len(velas) >= 40:
+        _CACHE_HISTORICO_10A[chave] = (time.monotonic(), velas, fonte)
+        return velas, fonte
+
+    return [], ""
 
 
 def _calc_adx_wilder(
     highs: List[float], lows: List[float], closes: List[float], periodo: int = 14
 ) -> Tuple[float, float, float]:
+    """Calcula (ADX, +DI, -DI) com suavização RMA de Wilder."""
     n = len(closes)
     if n < periodo + 2:
         return 20.0, 20.0, 20.0
@@ -936,6 +1145,7 @@ def _calcular_estrutura_velas_reais(
     highs_j = [v[2] for v in janela]
     lows_j = [v[3] for v in janela]
 
+    # 1. Detecta pivôs fractais locais (topos e fundos reais testados no gráfico)
     pivots_low: List[float] = []
     pivots_high: List[float] = []
     for i in range(2, len(janela) - 2):
@@ -944,6 +1154,7 @@ def _calcular_estrutura_velas_reais(
         if highs_j[i] >= max(highs_j[i - 1], highs_j[i - 2], highs_j[i + 1], highs_j[i + 2]):
             pivots_high.append(highs_j[i])
 
+    # Perna estrutural recente (últimas 45 velas) para traçar Fibonacci cronológico real
     perna = janela[-45:] if len(janela) >= 45 else janela
     idx_min = min(range(len(perna)), key=lambda k: perna[k][3])
     idx_max = max(range(len(perna)), key=lambda k: perna[k][2])
@@ -952,18 +1163,21 @@ def _calcular_estrutura_velas_reais(
     amp_fib = max(topo_perna - fundo_perna, atr_s * 1.5)
 
     if idx_min <= idx_max:
+        # Perna de Impulso de ALTA (fundo veio antes do topo -> retração puxa de cima p/ baixo)
         perna_dir = "ALTA"
         f_382 = topo_perna - 0.382 * amp_fib
         f_500 = topo_perna - 0.500 * amp_fib
         f_618 = topo_perna - 0.618 * amp_fib
         f_ext_1618 = topo_perna + 0.618 * amp_fib
     else:
+        # Perna de Impulso de BAIXA (topo veio antes do fundo -> retração puxa de baixo p/ cima)
         perna_dir = "BAIXA"
         f_382 = fundo_perna + 0.382 * amp_fib
         f_500 = fundo_perna + 0.500 * amp_fib
         f_618 = fundo_perna + 0.618 * amp_fib
         f_ext_1618 = max(0.01, fundo_perna - 0.618 * amp_fib)
 
+    # 2. Seleção de Suportes Reais abaixo do preço atual (prioriza Swing Lows reais do timeframe)
     abaixo = sorted(
         [p for p in (*pivots_low, fundo_perna, f_618, f_500) if 0 < p <= close - (0.28 * atr_s)],
         reverse=True,
@@ -975,6 +1189,7 @@ def _calcular_estrutura_velas_reais(
     abaixo_2 = [p for p in (*pivots_low, fundo_perna) if 0 < p <= sup_1 - (0.5 * atr_s)]
     sup_2 = max(abaixo_2) if abaixo_2 else (sup_1 - 1.4 * atr_s)
 
+    # 3. Seleção de Resistências Reais acima do preço atual (prioriza Swing Highs reais do timeframe)
     acima = sorted(
         [p for p in (*pivots_high, topo_perna, f_382, f_618) if p >= close + (0.35 * atr_s)]
     )
@@ -985,6 +1200,7 @@ def _calcular_estrutura_velas_reais(
     acima_2 = [p for p in (*pivots_high, topo_perna, f_ext_1618) if p >= res_1 + (0.6 * atr_s)]
     res_2 = min(acima_2) if acima_2 else (res_1 + 1.5 * atr_s)
 
+    # Conta toques reais das velas nas zonas de Suporte 1 e Resistência 1
     tol = max(atr_s * 0.38, close * 0.004)
     toques_sup = max(1, sum(1 for v in janela if abs(min(v[3], v[4]) - sup_1) <= tol))
     toques_res = max(1, sum(1 for v in janela if abs(max(v[2], v[4]) - res_1) <= tol))
@@ -1061,6 +1277,7 @@ def _construir_snapshot_de_velas_reais(
     if len(velas) < 15:
         return None
 
+    # Se o TradingView também retornou cotação ao vivo consistente (mesma base sem split divergente), sincroniza o último tick
     if ind_tv:
         tv_c = _num(ind_tv.get("close"))
         ult_ts, ult_o, ult_h, ult_l, ult_c, ult_v = velas[-1]
@@ -1237,6 +1454,7 @@ def _calcular_mapa_sr_consolidado_tv_fallback(
     bb_up: float,
     casas: int,
 ) -> Tuple[float, float, float, float, str]:
+    """Usado apenas se nenhuma fonte de velas históricas estiver acessível (ex.: ambiente offline de teste)."""
     atr_safe = max(atr, close * 0.01, 1e-9)
     cands_sup = sorted(
         [p for p in (ema_21, sma_50, bb_low, sma_200, low) if 0 < p <= close - 0.25 * atr_safe],
@@ -1266,6 +1484,9 @@ def _construir_snapshot_de_indicadores(
     ind: Dict[str, Any],
     rec_tv: str = "NEUTRAL",
 ) -> Optional[SnapshotIndicadores]:
+    """Constrói Snapshot tentando primeiro sincronizar com velas reais do mercado;
+    se estiver em teste offline sem rede, usa os indicadores passados em `ind` (sem gerar gráfico falso).
+    """
     velas_reais, fonte_v = obter_velas_reais_mercado(ativo, intervalo_str, qtd=120)
     if len(velas_reais) >= 15:
         return _construir_snapshot_de_velas_reais(ativo, intervalo_str, velas_reais, fonte_v, ind_tv=ind, rec_tv=rec_tv)
@@ -1434,6 +1655,7 @@ def _extrair_snapshot_base(ativo: AtivoMonitorado, intervalo_str: str) -> Option
         if (agora_mono - ts_salvo) <= _CACHE_TTL_SEGUNDOS and snap_salvo is not None:
             return snap_salvo
 
+    # 1º Prioridade: Velas 100% Reais (Binance Vision / Yahoo Finance / Stooq) + sincronia opcional com TradingView
     velas_reais, fonte_v = obter_velas_reais_mercado(ativo, intervalo_str, qtd=120)
     ind_tv: Optional[Dict[str, Any]] = None
     rec_tv = "NEUTRAL"
@@ -1864,6 +2086,7 @@ def calcular_gestao_risco(
 
     risco_atr = max(atr * multiplicador_atr, preco_entrada * piso_pct)
 
+    # Se houver suporte/resistência técnico próximo e válido, posiciona o stop logo atrás da estrutura real
     if dir_norm == "COMPRA":
         if 0 < suporte_ref < preco_entrada and (preco_entrada - suporte_ref) <= (2.5 * atr):
             stop_estrutural = suporte_ref - (0.35 * atr)
@@ -1906,6 +2129,9 @@ def calcular_gestao_risco(
         mod_label = "DAY TRADE"
 
     alvo_1_round = round(alvo_1, casas_decimais)
+    alvo_2_round = round(alvo_2, casas_decimais)
+    rr_1 = round(abs(alvo_1_round - preco_entrada) / max(risco_r, 1e-9), 2)
+    rr_2 = round(abs(alvo_2_round - preco_entrada) / max(risco_r, 1e-9), 2)
     return PlanoRisco(
         direcao=dir_norm,
         entrada=round(preco_entrada, casas_decimais),
@@ -1913,8 +2139,10 @@ def calcular_gestao_risco(
         risco_unitario=round(risco_r, casas_decimais),
         risco_percentual=round(risco_pct, 2),
         alvo_1=alvo_1_round,
-        alvo_2=round(alvo_2, casas_decimais),
+        alvo_2=alvo_2_round,
         alvo_3=round(alvo_3, casas_decimais),
+        rr_alvo_1=max(0.3, rr_1),
+        rr_alvo_2=max(0.5, rr_2),
         gatilho_breakeven=alvo_1_round,
         modalidade=mod_label,
         horizonte_estimado=horizonte,
@@ -1923,6 +2151,326 @@ def calcular_gestao_risco(
         quantidade_sugerida_1pct=qtd_sugerida,
         exposicao_total_sugerida=exposicao_sugerida,
     )
+
+
+# ==============================================================================
+# 4B. PADRÕES EM 10 ANOS + ESPERANÇA MATEMÁTICA (EV) + TEORIA DOS JOGOS + KELLY
+# ==============================================================================
+def _classificar_nome_padrao_10a(snap: SnapshotIndicadores, direcao: str) -> str:
+    if (0 < snap.adx < 18.0) or "CONSOLIDAÇÃO" in snap.tipo_setup:
+        return "Consolidação Lateral (Sem Tendência)"
+    if direcao == "COMPRA":
+        if "TESTANDO TETO" in snap.zona_sr_descricao or "ESTICADO" in snap.tipo_setup or snap.rsi > 70.0:
+            return "Topo Esticado em Resistência"
+        if "APOIADO EM SUPORTE" in snap.zona_sr_descricao:
+            return "Defesa Institucional no Suporte"
+        if "PULLBACK" in snap.tipo_setup or (
+            snap.fib_618 > 0 and abs(snap.preco_atual - snap.fib_500) <= 1.25 * max(snap.atr, 1e-9)
+        ):
+            return "Pullback Fib 50%-61.8% em Alta"
+        if "ROMPENDO" in snap.zona_sr_descricao:
+            return "Rompimento de Pivô com Fluxo"
+        return "Continuação de Tendência de Alta"
+
+    if snap.rsi < 30.0 or "SOBREVENDA" in snap.tipo_setup:
+        return "Sobrevenda Esticada no Fundo"
+    if "PULLBACK" in snap.tipo_setup:
+        return "Pullback Vendedor na EMA/Fib"
+    return "Tendência de Baixa Confirmada"
+
+
+def analisar_padrao_10_anos(
+    ativo: AtivoMonitorado,
+    snap: SnapshotIndicadores,
+    plano: PlanoRisco,
+) -> ResultadoQuant10Anos:
+    """Vasculha 10 anos de histórico real do ativo em busca de ocorrências não-sobrepostas do mesmo
+    padrão técnico, simula o resultado Walk-Forward (Triple-Barrier: Alvo vs Stop) e calcula:
+      1. Esperança Matemática (EV em unidades de Risco R por trade)
+      2. Risco/Retorno real (1 : X.X) e Taxa mínima de empate
+      3. Teoria dos Jogos (Matriz Trader vs Liquidez Institucional / Anti-Violinada + 1/4 de Kelly)
+    """
+    rr_real = round(max(0.3, plano.rr_alvo_1), 2)
+    snap.payoff_sr_real = rr_real
+    nome_padrao = _classificar_nome_padrao_10a(snap, plano.direcao)
+    eh_compra = plano.direcao == "COMPRA"
+
+    velas_10a, _ = obter_historico_10_anos(ativo)
+    if len(velas_10a) < 40 and len(snap.velas_reais) >= 40:
+        velas_10a = list(snap.velas_reais)
+
+    n = len(velas_10a)
+    dias_ano = 365.25 if ativo.screener == "crypto" else 252.0
+    anos_reais = round(min(10.0, max(0.2, n / dias_ano)), 1) if n > 0 else 0.0
+
+    resultados_r: List[float] = []
+    qtd_violinadas = 0
+
+    if n >= 45:
+        closes = [v[4] for v in velas_10a]
+        highs = [v[2] for v in velas_10a]
+        lows = [v[3] for v in velas_10a]
+
+        ema9 = _calc_ema_serie(closes, 9)
+        ema21 = _calc_ema_serie(closes, 21)
+        rsi14 = _calc_rsi_wilder_serie(closes, 14)
+        atr14 = _calc_atr_wilder_serie(highs, lows, closes, 14)
+
+        pref = [0.0] * (n + 1)
+        for i in range(n):
+            pref[i + 1] = pref[i] + closes[i]
+        sma200 = [
+            (pref[i + 1] - pref[max(0, i + 1 - 200)]) / float(i + 1 - max(0, i + 1 - 200))
+            for i in range(n)
+        ]
+
+        alvo_macro = 1 if snap.preco_atual >= snap.sma_200 else -1
+        alvo_emas = 1 if snap.ema_9 >= snap.ema_21 else -1
+        alvo_rsi = snap.rsi
+        amp_atual = max(snap.fib_topo - snap.fib_fundo, snap.atr * 2.0, 1e-9)
+        alvo_pos = (
+            max(0.0, min(1.0, (snap.preco_atual - snap.fib_fundo) / amp_atual))
+            if snap.fib_topo > snap.fib_fundo > 0
+            else 0.5
+        )
+        alvo_dist_ema = (snap.preco_atual - snap.ema_21) / max(snap.atr, 1e-9)
+
+        horizonte_fwd = min(12, max(5, n // 10))
+        inicio_scan = min(60, max(14, n // 4))
+        fim_scan = max(inicio_scan + 1, n - horizonte_fwd - 1)
+
+        candidatos_sim: List[Tuple[float, int]] = []
+        for i in range(inicio_scan, fim_scan):
+            j0 = max(0, i - 44)
+            max_45 = max(highs[j0 : i + 1])
+            min_45 = min(lows[j0 : i + 1])
+            pos_i = (closes[i] - min_45) / max(max_45 - min_45, atr14[i], 1e-9)
+            macro_i = 1 if closes[i] >= sma200[i] else -1
+            emas_i = 1 if ema9[i] >= ema21[i] else -1
+            dist_ema_i = (closes[i] - ema21[i]) / max(atr14[i], 1e-9)
+
+            pen_macro = 0.0 if macro_i == alvo_macro else 0.45
+            pen_emas = 0.0 if emas_i == alvo_emas else 0.35
+            diff_rsi = abs(rsi14[i] - alvo_rsi) / 50.0
+            diff_pos = abs(pos_i - alvo_pos) * 0.90
+            diff_dema = min(1.5, abs(dist_ema_i - alvo_dist_ema) / 3.0)
+            dist_total = pen_macro + pen_emas + (0.45 * diff_rsi) + (0.45 * diff_pos) + (0.30 * diff_dema)
+            candidatos_sim.append((dist_total, i))
+
+        espacamento = 5 if n >= 160 else 2
+        indices_escolhidos: List[int] = []
+        for dist_val, idx_c in candidatos_sim:
+            if dist_val <= 0.48 and (not indices_escolhidos or (idx_c - indices_escolhidos[-1]) >= espacamento):
+                indices_escolhidos.append(idx_c)
+
+        min_amostras = min(14, max(5, (fim_scan - inicio_scan) // max(espacamento, 1)))
+        if len(indices_escolhidos) < min_amostras:
+            for _, idx_c in sorted(candidatos_sim, key=lambda x: x[0]):
+                if all(abs(idx_c - j_ex) >= espacamento for j_ex in indices_escolhidos):
+                    indices_escolhidos.append(idx_c)
+                    if len(indices_escolhidos) >= min(22, max(min_amostras, 8)):
+                        break
+            indices_escolhidos.sort()
+
+        rr_sim = max(0.6, min(rr_real, 4.0))
+        mult_risco = max(1.0, min(2.5, plano.risco_unitario / max(snap.atr, 1e-9)))
+
+        for idx in indices_escolhidos[-140:]:
+            ent = closes[idx]
+            r_unit = max(atr14[idx] * mult_risco, ent * 0.01)
+            mae_r = 0.0
+            res_trade: Optional[float] = None
+
+            for j in range(idx + 1, min(n, idx + horizonte_fwd + 1)):
+                if eh_compra:
+                    adv_r = (ent - lows[j]) / r_unit
+                    fav_r = (highs[j] - ent) / r_unit
+                else:
+                    adv_r = (highs[j] - ent) / r_unit
+                    fav_r = (ent - lows[j]) / r_unit
+
+                if adv_r >= 1.0:
+                    res_trade = -1.0
+                    break
+                mae_r = max(mae_r, adv_r)
+                if fav_r >= rr_sim:
+                    res_trade = rr_sim
+                    break
+
+            if res_trade is None:
+                fim_j = min(n - 1, idx + horizonte_fwd)
+                mtm = ((closes[fim_j] - ent) if eh_compra else (ent - closes[fim_j])) / r_unit
+                res_trade = max(-1.0, min(rr_sim, mtm))
+
+            resultados_r.append(res_trade)
+            if res_trade > 0 and mae_r >= 0.35:
+                qtd_violinadas += 1
+
+    if resultados_r:
+        ocorrencias = len(resultados_r)
+        wins = [r for r in resultados_r if r > 0.0]
+        losses = [abs(r) for r in resultados_r if r <= 0.0]
+        p_win = len(wins) / float(ocorrencias)
+        avg_win_r = round(sum(wins) / float(len(wins)), 2) if wins else rr_real
+        avg_loss_r = round(max(0.25, sum(losses) / float(len(losses))), 2) if losses else 1.0
+        prob_violinada = round((qtd_violinadas / float(max(len(wins), 1))) * 100.0, 1)
+    else:
+        ocorrencias = 0
+        p_win = max(0.32, min(0.68, (snap.prob_alta_xgboost if eh_compra else (100.0 - snap.prob_alta_xgboost)) / 100.0))
+        avg_win_r = rr_real
+        avg_loss_r = 1.0
+        prob_violinada = 30.0
+
+    ev_r = round((p_win * avg_win_r) - ((1.0 - p_win) * avg_loss_r), 2)
+    wr_pct = round(p_win * 100.0, 1)
+    wr_min_empate = round((avg_loss_r / max(avg_win_r + avg_loss_r, 1e-9)) * 100.0, 1)
+
+    # Matriz de Teoria dos Jogos (Trader vs Liquidez Institucional / Stop-Hunt)
+    esticado_ou_lateral = (
+        (0 < snap.adx < 18.0)
+        or ("TESTANDO TETO" in snap.zona_sr_descricao)
+        or ("ESTICADO" in snap.tipo_setup)
+        or (eh_compra and snap.rsi > 70.0)
+        or (not eh_compra and snap.rsi < 30.0)
+    )
+    penalidade_s1 = (0.30 if esticado_ou_lateral else 0.0) + (0.12 if prob_violinada >= 45.0 else 0.0)
+    u_entrar = round(ev_r - penalidade_s1, 2)
+
+    p_pb = min(0.88, p_win + 0.06)
+    u_pullback = round(0.74 * (p_pb * (avg_win_r + 0.35) - (1.0 - p_pb) * 0.80), 2)
+
+    if (ev_r <= 0.02 and u_pullback <= 0.08) or rr_real < 1.10 or (0 < snap.adx < 16.5 and ev_r < 0.18):
+        estrategia_gt = "⚪ FICAR DE FORA (EV ≤ 0 · Proteger Banca)"
+        tem_vantagem = False
+    elif u_entrar >= u_pullback and ev_r >= 0.18 and rr_real >= 1.35 and not esticado_ou_lateral:
+        estrategia_gt = (
+            "🟢 ENTRAR AGORA (Estratégia Dominante)"
+            if eh_compra
+            else "🔴 VENDA AGORA (Estratégia Dominante)"
+        )
+        tem_vantagem = True
+    else:
+        estrategia_gt = "🟡 ORDEM NO PULLBACK (Defesa Anti-Violinada)"
+        tem_vantagem = ev_r > 0.0
+
+    b_payoff = max(avg_win_r / max(avg_loss_r, 0.2), 0.4)
+    f_kelly_full = max(0.0, (p_win * b_payoff - (1.0 - p_win)) / b_payoff) if ev_r > 0 else 0.0
+    kelly_seguro = round(min(3.5, 0.25 * f_kelly_full * 100.0), 2)
+
+    res_quant = ResultadoQuant10Anos(
+        nome_padrao=nome_padrao,
+        anos_analisados=anos_reais,
+        total_velas_10a=n,
+        ocorrencias_similares=ocorrencias,
+        win_rate_pct=wr_pct,
+        ganho_medio_r=avg_win_r,
+        perda_media_r=avg_loss_r,
+        esperanca_matematica_r=ev_r,
+        payoff_risco_retorno=rr_real,
+        win_rate_minimo_empate=wr_min_empate,
+        prob_violinada_pct=prob_violinada,
+        estrategia_teoria_jogos=estrategia_gt,
+        utilidade_entrar_r=u_entrar,
+        utilidade_pullback_r=u_pullback,
+        kelly_seguro_pct=kelly_seguro,
+        vantagem_estatistica=tem_vantagem,
+    )
+    snap.quant_10a = res_quant
+    return res_quant
+
+
+def _montar_universo_radar_10a() -> Tuple[AtivoMonitorado, ...]:
+    vistos: Set[str] = set()
+    lista: List[AtivoMonitorado] = []
+    for a in (*CARTEIRA_SWING_B3, *CARTEIRA_SWING_CRIPTO, *CARTEIRA_SWING_GLOBAL_MACRO):
+        if a.simbolo.upper() not in vistos:
+            vistos.add(a.simbolo.upper())
+            lista.append(a)
+    return tuple(lista)
+
+
+UNIVERSO_RADAR_10_ANOS: Tuple[AtivoMonitorado, ...] = _montar_universo_radar_10a()
+
+
+def _pontuar_setup_quant_10a(snap: SnapshotIndicadores, plano: PlanoRisco, aprovado_pre: bool) -> float:
+    q = snap.quant_10a
+    ev_pts = (q.esperanca_matematica_r * 55.0) if q else 0.0
+    gt_pts = (
+        28.0
+        if (q and "Estratégia Dominante" in q.estrategia_teoria_jogos)
+        else (10.0 if (q and "PULLBACK" in q.estrategia_teoria_jogos) else -35.0)
+    )
+    rr_pts = min(24.0, plano.rr_alvo_1 * 9.0) if plano.rr_alvo_1 >= 1.25 else -18.0
+    sr_pts = (
+        14.0
+        if "APOIADO EM SUPORTE" in snap.zona_sr_descricao
+        else (10.0 if "ROMPENDO" in snap.zona_sr_descricao else (-12.0 if "TESTANDO TETO" in snap.zona_sr_descricao else 0.0))
+    )
+    return round(snap.score_quant_local + (22.0 if aprovado_pre else 0.0) + ev_pts + gt_pts + rr_pts + sr_pts, 2)
+
+
+def minerar_lote_radar_10_anos(qtd_ativos: int = 2) -> int:
+    """Minera silenciosamente em background padrões em dados de 10 anos (0 tokens gastos, 0 spam no chat),
+    mantendo os melhores setups de Esperança Matemática + Teoria dos Jogos prontos na memória 24/7!
+    """
+    global _IDX_CURSOR_RADAR_10A
+    if not UNIVERSO_RADAR_10_ANOS:
+        return 0
+
+    simbolos_global = {a.simbolo for a in CARTEIRA_SWING_GLOBAL_MACRO}
+    minerados = 0
+    total_u = len(UNIVERSO_RADAR_10_ANOS)
+
+    for _ in range(max(1, qtd_ativos)):
+        ativo = UNIVERSO_RADAR_10_ANOS[_IDX_CURSOR_RADAR_10A % total_u]
+        _IDX_CURSOR_RADAR_10A = (_IDX_CURSOR_RADAR_10A + 1) % total_u
+
+        snap = extrair_dados_tradingview(ativo, "1d", enriquecer_mtf=False)
+        if not snap:
+            continue
+        aprovado_pre, _ = pre_filtrar_confluencia_quant(snap)
+        direcao, status_vies = diagnosticar_direcao_sob_demanda(snap)
+        plano = calcular_gestao_risco(
+            preco_entrada=snap.preco_atual,
+            atr=snap.atr,
+            direcao=direcao,
+            multiplicador_atr=ATR_MULTIPLIER_SWING,
+            casas_decimais=snap.casas_decimais,
+            modalidade="SWING TRADE",
+            moeda=snap.moeda,
+            suporte_ref=snap.suporte_consolidado_1,
+            resistencia_ref=snap.resistencia_consolidada_1,
+        )
+        q10 = analisar_padrao_10_anos(ativo, snap, plano)
+        nota_q = _pontuar_setup_quant_10a(snap, plano, aprovado_pre)
+
+        classe_ativo = (
+            "GLOBAL" if ativo.simbolo in simbolos_global else ("CRIPTO" if ativo.screener == "crypto" else "B3")
+        )
+        _RADAR_PADROES_10A[ativo.simbolo.upper()] = (
+            time.monotonic(),
+            nota_q,
+            classe_ativo,
+            snap,
+            plano,
+            aprovado_pre,
+            "GATILHO CONFIRMADO" if aprovado_pre else status_vies,
+        )
+        minerados += 1
+
+        if q10.esperanca_matematica_r >= 0.25 and "Estratégia Dominante" in q10.estrategia_teoria_jogos:
+            logger.info(
+                "🧬 [Radar 10 Anos] Padrão de EV+ detectado em %s: %s | EV=%+.2fR | WinRate=%.1f%% (%dx em %.1fa) | RR=1:%.1f",
+                snap.simbolo,
+                q10.nome_padrao,
+                q10.esperanca_matematica_r,
+                q10.win_rate_pct,
+                q10.ocorrencias_similares,
+                q10.anos_analisados,
+                plano.rr_alvo_1,
+            )
+
+    return minerados
 
 
 # ==============================================================================
@@ -2311,9 +2859,28 @@ def escanear_melhores_oportunidades(
     pre_carregar_lote_tradingview(universo, tf)
 
     simbolos_global_macro = {a.simbolo for a in CARTEIRA_SWING_GLOBAL_MACRO}
-    candidatos: List[Tuple[int, float, str, SnapshotIndicadores, PlanoRisco, bool, str]] = []
+    candidatos: List[Tuple[float, float, str, SnapshotIndicadores, PlanoRisco, bool, str]] = []
+    vistos_scan: Set[str] = set()
+    agora_m = time.monotonic()
 
+    # 1. Aproveita os ativos já minerados em background pelo Radar Contínuo de 10 Anos (últimos 15 min)
+    if tf == "1d":
+        for simb_r, reg_r in list(_RADAR_PADROES_10A.items()):
+            ts_r, nota_r, classe_r, snap_r, plano_r, aprov_r, st_r = reg_r
+            if (agora_m - ts_r) > 900.0:
+                continue
+            if segmento != "TODOS" and classe_r != segmento:
+                continue
+            vistos_scan.add(simb_r)
+            bonus_compra = 12.0 if (eh_swing or apenas_compra) and plano_r.direcao == "COMPRA" else 0.0
+            pen_rep = -60.0 if simb_r in ignorados else 0.0
+            ev_val = snap_r.quant_10a.esperanca_matematica_r if snap_r.quant_10a else 0.0
+            candidatos.append((nota_r + bonus_compra + pen_rep, ev_val, classe_r, snap_r, plano_r, aprov_r, st_r))
+
+    # 2. Completa com varredura ao vivo + backtest de 10 anos nos demais ativos do universo
     for ativo in universo:
+        if ativo.simbolo.upper() in vistos_scan:
+            continue
         snap = extrair_dados_tradingview(ativo, tf, enriquecer_mtf=False)
         if not snap:
             continue
@@ -2330,11 +2897,10 @@ def escanear_melhores_oportunidades(
             suporte_ref=snap.suporte_consolidado_1,
             resistencia_ref=snap.resistencia_consolidada_1,
         )
-        bonus_sr = 16 if "APOIADO EM SUPORTE" in snap.zona_sr_descricao else (12 if "ROMPENDO" in snap.zona_sr_descricao else -8 if "TESTANDO TETO" in snap.zona_sr_descricao else 0)
-        bonus_payoff = 12 if snap.payoff_sr_real >= 1.8 else (5 if snap.payoff_sr_real >= 1.3 else -12)
-        bonus_compra = 12 if (eh_swing or apenas_compra) and direcao == "COMPRA" else 0
-        penalidade_repetido = -40 if ativo.simbolo.upper() in ignorados else 0
-        nota_rank = snap.score_quant_local + (28 if aprovado_pre else 0) + bonus_sr + bonus_payoff + bonus_compra + penalidade_repetido
+        q10 = analisar_padrao_10_anos(ativo, snap, plano)
+        bonus_compra = 12.0 if (eh_swing or apenas_compra) and direcao == "COMPRA" else 0.0
+        penalidade_repetido = -60.0 if ativo.simbolo.upper() in ignorados else 0.0
+        nota_rank = _pontuar_setup_quant_10a(snap, plano, aprovado_pre) + bonus_compra + penalidade_repetido
 
         if ativo.simbolo in simbolos_global_macro:
             classe_ativo = "GLOBAL"
@@ -2343,15 +2909,27 @@ def escanear_melhores_oportunidades(
         else:
             classe_ativo = "B3"
 
+        status_final = "GATILHO CONFIRMADO" if aprovado_pre else status_vies
+        if tf == "1d" and mod_label == "SWING TRADE":
+            _RADAR_PADROES_10A[ativo.simbolo.upper()] = (
+                agora_m,
+                _pontuar_setup_quant_10a(snap, plano, aprovado_pre),
+                classe_ativo,
+                snap,
+                plano,
+                aprovado_pre,
+                status_final,
+            )
+
         candidatos.append(
-            (nota_rank, snap.payoff_sr_real, classe_ativo, snap, plano, aprovado_pre, "GATILHO CONFIRMADO" if aprovado_pre else status_vies)
+            (nota_rank, q10.esperanca_matematica_r, classe_ativo, snap, plano, aprovado_pre, status_final)
         )
 
     candidatos.sort(key=lambda x: (x[0], x[1]), reverse=True)
 
     finais = candidatos[: max(top_n, 3)]
     if segmento == "TODOS" and top_n >= 3 and len(candidatos) >= 3:
-        selecionados: List[Tuple[int, float, str, SnapshotIndicadores, PlanoRisco, bool, str]] = []
+        selecionados: List[Tuple[float, float, str, SnapshotIndicadores, PlanoRisco, bool, str]] = []
         simbolos_ja: Set[str] = set()
         for classe_alvo in ("B3", "CRIPTO", "GLOBAL"):
             for cand in candidatos:
@@ -2388,56 +2966,49 @@ def formatar_painel_recomendacoes_html(
     oportunidades: List[Tuple[SnapshotIndicadores, PlanoRisco, bool, str]],
     nome_usuario: str = "",
 ) -> str:
-    """Formata a resposta do comando /sugestao destacando em detalhes o #1 Melhor Ativo do mercado
-    (cujo gráfico real vai anexado na foto PNG!) e listando #2 e #3 como alternativas no radar.
+    """Formata /sugestao de forma cirúrgica (zero textão) com Padrão 10 Anos, Esperança Matemática,
+    Teoria dos Jogos e Risco/Retorno idênticos ao gráfico PNG anexo.
     """
-    saudacao = f"Fala, <b>{html.escape(nome_usuario)}</b>! " if nome_usuario else ""
     if not oportunidades:
-        return (
-            f"{saudacao}Não encontrei dados limpos no feed agora. "
-            "Tente novamente em instantes ou envie <b>/analise CODIGO</b> (ex: <b>/analise PETR4</b>)."
-        )
+        return "Sem dados limpos no momento. Tente em instantes ou envie <b>/analise PETR4</b>."
 
-    snap1, plano1, aprov1, status1 = oportunidades[0]
+    snap1, plano1, aprov1, _ = oportunidades[0]
     m, c = snap1.moeda, snap1.casas_decimais
-    eh_compra = plano1.direcao == "COMPRA"
-    op_txt = "COMPRA / LONG" if eh_compra else "VENDA / SHORT"
-    veredito = "✅ GATILHO CONFIRMADO" if aprov1 else f"⏳ {status1}"
-    emoji_op = "🟢" if (aprov1 and eh_compra) else ("🔴" if (aprov1 and not eh_compra) else "🟡")
+    q1 = snap1.quant_10a or ResultadoQuant10Anos(payoff_risco_retorno=plano1.rr_alvo_1)
 
-    sup_1 = _fmt_preco(snap1.suporte_consolidado_1, m, c)
-    res_1 = _fmt_preco(snap1.resistencia_consolidada_1, m, c)
-    res_2 = _fmt_preco(snap1.resistencia_consolidada_2, m, c)
-    f50 = _fmt_preco(snap1.fib_500, m, c)
     f618 = _fmt_preco(snap1.fib_618, m, c)
+    alvo_1_str = _fmt_preco(plano1.alvo_1, m, c)
+    alvo_2_str = _fmt_preco(plano1.alvo_2, m, c)
+    ev_str = f"{q1.esperanca_matematica_r:+.2f}R".replace(".", ",")
+    rr_str = f"1 : {plano1.rr_alvo_1:.1f}".replace(".", ",")
+    wr_str = f"{q1.win_rate_pct:.1f}%".replace(".", ",")
+    kelly_txt = f" · Banca ótima: {q1.kelly_seguro_pct:.1f}%".replace(".", ",") if q1.kelly_seguro_pct > 0 else ""
 
-    if aprov1:
-        ponto_entrada = f"<b>{_fmt_preco(plano1.entrada, m, c)}</b> (ou pullback em <b>{f50}</b>)"
+    if "Estratégia Dominante" in q1.estrategia_teoria_jogos or aprov1:
+        entrada_txt = f"<b>{_fmt_preco(plano1.entrada, m, c)}</b> (Fib 61.8%: {f618})"
     else:
-        ponto_entrada = f"Aguardar recuo na zona Fib 50%-61.8% (<b>{f50} – {f618}</b>) / Suporte <b>{sup_1}</b>"
+        entrada_txt = f"Pullback em <b>{f618}</b> (Sup: <b>{_fmt_preco(snap1.suporte_consolidado_1, m, c)}</b>)"
 
-    bloco_principal = (
-        f"{saudacao}🏆 <b>Sugestão #1 do Mercado · {html.escape(plano1.modalidade)}</b>\n"
-        f"{emoji_op} <b>{html.escape(snap1.simbolo)} ({html.escape(snap1.intervalo.upper())})</b> — Cotação: <b>{_fmt_preco(snap1.preco_atual, m, c)}</b> ({snap1.variacao_pct:+.2f}%)\n"
-        f"• <b>Status:</b> {html.escape(veredito)} ({op_txt} · Score {snap1.score_quant_local}/100)\n"
-        f"• <b>Confluência:</b> EMA9 {_fmt_preco(snap1.ema_9, m, c)} / EMA21 {_fmt_preco(snap1.ema_21, m, c)} · RSI {snap1.rsi:.1f} · ADX {snap1.adx:.1f} · Payoff <b>{snap1.payoff_sr_real:.1f}:1</b>\n"
-        f"• <b>Fibonacci (50% / 61.8%):</b> <b>{f50}</b> / <b>{f618}</b>\n"
-        f"• <b>Plano:</b> Entrada: {ponto_entrada}\n"
-        f"• <b>Stop Técnico:</b> <b>{_fmt_preco(plano1.stop_loss, m, c)}</b> <i>(-{plano1.risco_percentual:.1f}%)</i>  ·  <b>Alvos:</b> <b>{res_1}</b> e <b>{res_2}</b>"
+    bloco = (
+        f"🏆 <b>Melhor Padrão (10 Anos) · {html.escape(plano1.modalidade)}</b>\n"
+        f"📊 <b>{html.escape(snap1.simbolo)} ({html.escape(snap1.intervalo.upper())})</b> — <b>{_fmt_preco(snap1.preco_atual, m, c)}</b> ({snap1.variacao_pct:+.2f}%)\n"
+        f"♟️ <b>Teoria dos Jogos:</b> {html.escape(q1.estrategia_teoria_jogos)}\n\n"
+        f"🧬 <b>Padrão ({q1.anos_analisados:.1f}a):</b> {html.escape(q1.nome_padrao)} ({q1.ocorrencias_similares}x · Acerto <b>{wr_str}</b>)\n"
+        f"📈 <b>Esperança Mat.:</b> <b>{ev_str}/trade</b> · <b>Risco/Retorno:</b> <b>{rr_str}</b>{kelly_txt}\n\n"
+        f"🎯 <b>Entrada:</b> {entrada_txt}\n"
+        f"🛑 <b>Stop:</b> <b>{_fmt_preco(plano1.stop_loss, m, c)}</b> <i>(-{plano1.risco_percentual:.1f}%)</i> · 🚀 <b>Alvos:</b> <b>{alvo_1_str}</b> / <b>{alvo_2_str}</b>"
     )
 
     extras: List[str] = []
-    for s_ex, p_ex, ap_ex, _ in oportunidades[1:3]:
-        ic = "🟢" if ap_ex else "🟡"
-        extras.append(f"{ic} <b>{html.escape(s_ex.simbolo)}</b> ({_fmt_preco(s_ex.preco_atual, s_ex.moeda, s_ex.casas_decimais)} · Sup {_fmt_preco(s_ex.suporte_consolidado_1, s_ex.moeda, s_ex.casas_decimais)})")
+    for s_ex, p_ex, _, _ in oportunidades[1:3]:
+        q_ex = s_ex.quant_10a
+        ev_ex = f"{q_ex.esperanca_matematica_r:+.2f}R".replace(".", ",") if q_ex else ""
+        ic = "🟢" if (q_ex and "Estratégia Dominante" in q_ex.estrategia_teoria_jogos) else "🟡"
+        extras.append(f"{ic} <b>{html.escape(s_ex.simbolo)}</b> (EV {ev_ex} · RR 1:{p_ex.rr_alvo_1:.1f})")
 
-    rodape = ""
     if extras:
-        rodape = "\n\n🔎 <b>Também no radar:</b> " + "  |  ".join(extras) + "\n<i>Use /analise CODIGO para puxar o gráfico individual. Qual deles vamos operar?</i>"
-    else:
-        rodape = "\n\n<i>Quer detalhar outro timeframe ou calcular o lote para o seu capital?</i>"
-
-    return bloco_principal + rodape
+        bloco += "\n\n🔎 <b>Radar 10a:</b> " + " | ".join(extras)
+    return bloco
 
 
 def formatar_resposta_analise_chat_html(
@@ -2447,59 +3018,39 @@ def formatar_resposta_analise_chat_html(
     status_vies: str,
     nome_usuario: str = "",
 ) -> str:
-    """Formata a resposta do comando /analise ATIVO com 100% de transparência e números idênticos ao gráfico PNG."""
+    """Formata /analise ATIVO de forma curta, direta e institucional com Backtest de 10 Anos,
+    Esperança Matemática (EV), Teoria dos Jogos e Risco/Retorno 100% fiéis ao gráfico PNG.
+    """
     m, c = snap.moeda, snap.casas_decimais
-    saudacao = f"Fala, <b>{html.escape(nome_usuario)}</b>! " if nome_usuario else ""
-    eh_compra = plano.direcao == "COMPRA"
-    aprovado = status_vies == "GATILHO CONFIRMADO" or auditoria.aprovado
-
-    if aprovado:
-        veredito_badge = f"🟢 <b>ENTRADA CONFIRMADA ({'COMPRA / LONG' if eh_compra else 'VENDA / SHORT'})</b>" if eh_compra else "🔴 <b>ENTRADA CONFIRMADA (VENDA / SHORT)</b>"
-    elif "LATERAL" in status_vies:
-        veredito_badge = "⚪ <b>SEM ENTRADA AGORA (MERCADO LATERAL)</b>"
-    else:
-        veredito_badge = f"🟡 <b>AGUARDAR GATILHO / PULLBACK ({'VIÉS COMPRA' if eh_compra else 'VIÉS VENDA'})</b>"
+    q = snap.quant_10a or ResultadoQuant10Anos(payoff_risco_retorno=plano.rr_alvo_1)
 
     sup_1 = _fmt_preco(snap.suporte_consolidado_1, m, c)
-    sup_2 = _fmt_preco(snap.suporte_consolidado_2, m, c)
-    res_1 = _fmt_preco(snap.resistencia_consolidada_1, m, c)
-    res_2 = _fmt_preco(snap.resistencia_consolidada_2, m, c)
-    f382 = _fmt_preco(snap.fib_382, m, c)
-    f50 = _fmt_preco(snap.fib_500, m, c)
     f618 = _fmt_preco(snap.fib_618, m, c)
-
+    alvo_1_str = _fmt_preco(plano.alvo_1, m, c)
+    alvo_2_str = _fmt_preco(plano.alvo_2, m, c)
     extra_wdo = f" <i>({snap.preco_atual * 1000:,.0f} pts WDO)</i>".replace(",", ".") if snap.simbolo == "USDBRL" else ""
 
-    if "LATERAL" in status_vies:
-        leitura = (
-            f"Médias emboladas (EMA9 {_fmt_preco(snap.ema_9, m, c)} / EMA21 {_fmt_preco(snap.ema_21, m, c)}) com ADX fraco ({snap.adx:.1f}). "
-            f"Fique de fora do miolo e aguarde rompimento acima de <b>{res_1}</b> ou defesa clara no suporte em <b>{sup_1}</b>."
-        )
-    elif "TESTANDO TETO" in snap.zona_sr_descricao or "ESTICADO" in status_vies:
-        leitura = (
-            f"Preço testando região de resistência/topo em <b>{res_1}</b> (RSI {snap.rsi:.1f}). "
-            f"Não compre esticado: aguarde pullback na zona de Fibonacci <b>{f50} – {f618}</b> ou rompimento confirmado acima de <b>{res_1}</b>."
-        )
-    elif "APOIADO EM SUPORTE" in snap.zona_sr_descricao:
-        leitura = (
-            f"Segurando em zona de defesa institucional (<b>{sup_1}</b>, testada {snap.toques_suporte}x) próxima ao Fibonacci 61.8% (<b>{f618}</b>), "
-            f"com RSI em {snap.rsi:.1f} e Payoff de <b>{snap.payoff_sr_real:.1f}:1</b>."
-        )
+    ev_str = f"{q.esperanca_matematica_r:+.2f}R".replace(".", ",")
+    rr_str = f"1 : {plano.rr_alvo_1:.1f}".replace(".", ",")
+    wr_str = f"{q.win_rate_pct:.1f}%".replace(".", ",")
+    kelly_txt = f" (Risco ótimo: {q.kelly_seguro_pct:.1f}%)" if q.kelly_seguro_pct > 0 else ""
+
+    if "Estratégia Dominante" in q.estrategia_teoria_jogos:
+        entrada_linha = f"<b>{_fmt_preco(plano.entrada, m, c)}</b> (Fib 61.8%: <b>{f618}</b>)"
+    elif "FICAR DE FORA" in q.estrategia_teoria_jogos:
+        entrada_linha = f"Sem entrada (aguardar defesa em <b>{sup_1}</b> / Fib <b>{f618}</b>)"
     else:
-        leitura = (
-            f"EMA9 em <b>{_fmt_preco(snap.ema_9, m, c)}</b>, EMA21 em <b>{_fmt_preco(snap.ema_21, m, c)}</b>, VWMA em <b>{_fmt_preco(snap.vwma, m, c)}</b> "
-            f"e RSI(14) em <b>{snap.rsi:.1f}</b> (ADX {snap.adx:.1f}). Melhor zona de pullback técnico entre <b>{f50}</b> e <b>{f618}</b>."
-        )
+        entrada_linha = f"Pullback em Fib 61.8% (<b>{f618}</b>) ou Suporte <b>{sup_1}</b>"
 
     return (
-        f"{saudacao}📊 <b>{html.escape(snap.simbolo)} · {html.escape(snap.intervalo.upper())} ({html.escape(plano.modalidade)})</b>\n"
-        f"Cotação Real: <b>{_fmt_preco(snap.preco_atual, m, c)}</b>{extra_wdo} ({snap.variacao_pct:+.2f}%) | {veredito_badge}\n\n"
-        f"🔎 <b>Diagnóstico:</b> {leitura}\n\n"
-        f"📐 <b>Fibonacci (38.2% / 50% / 61.8%):</b> {f382} · <b>{f50}</b> · <b>{f618}</b>\n"
-        f"🛡️ <b>Suportes 1 e 2:</b> <b>{sup_1}</b> / {sup_2}\n"
-        f"🚧 <b>Resistências / Alvos:</b> <b>{res_1}</b> / <b>{res_2}</b>\n"
-        f"🛑 <b>Stop Técnico:</b> <b>{_fmt_preco(plano.stop_loss, m, c)}</b> <i>(-{plano.risco_percentual:.1f}% · Payoff {snap.payoff_sr_real:.1f}:1)</i>\n\n"
-        f"<i>Quer olhar {html.escape(snap.simbolo)} em outro tempo gráfico (ex: 15m, 4h, 1w) ou calcular o tamanho do lote?</i>"
+        f"📊 <b>{html.escape(snap.simbolo)} ({html.escape(snap.intervalo.upper())})</b> — <b>{_fmt_preco(snap.preco_atual, m, c)}</b>{extra_wdo} ({snap.variacao_pct:+.2f}%)\n"
+        f"♟️ <b>Teoria dos Jogos:</b> {html.escape(q.estrategia_teoria_jogos)}\n\n"
+        f"🧬 <b>Padrão ({q.anos_analisados:.1f} anos):</b> {html.escape(q.nome_padrao)} ({q.ocorrencias_similares}x · Acerto <b>{wr_str}</b>)\n"
+        f"📈 <b>Esperança Matemática:</b> <b>{ev_str}/trade</b>\n"
+        f"⚖️ <b>Risco/Retorno:</b> <b>{rr_str}</b>{kelly_txt}\n\n"
+        f"🎯 <b>Entrada:</b> {entrada_linha}\n"
+        f"🛑 <b>Stop:</b> <b>{_fmt_preco(plano.stop_loss, m, c)}</b> <i>(-{plano.risco_percentual:.1f}%)</i>\n"
+        f"🚀 <b>Alvo 1:</b> <b>{alvo_1_str}</b>  ·  <b>Alvo 2:</b> <b>{alvo_2_str}</b>"
     )
 
 
@@ -2712,6 +3263,7 @@ def enviar_telegram_html(
     token: str = TELEGRAM_BOT_TOKEN,
     chat_id: str = TELEGRAM_CHAT_ID,
     reply_to_message_id: Optional[int] = None,
+    reply_markup: Optional[Dict[str, Any]] = None,
 ) -> bool:
     global TELEGRAM_CHAT_ID
     cid_efetivo = chat_id or TELEGRAM_CHAT_ID
@@ -2728,6 +3280,8 @@ def enviar_telegram_html(
     if reply_to_message_id:
         payload["reply_to_message_id"] = reply_to_message_id
         payload["allow_sending_without_reply"] = True
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
 
     try:
         resp = requests.post(url, json=payload, timeout=20)
@@ -2862,6 +3416,7 @@ def _renderizar_grafico_matplotlib_hd(
 
     plt.setp(ax.get_xticklabels(), visible=False)
 
+    # Zoom vertical inteligente focado nas velas reais (evita achatar candles!)
     c_min, c_max = min(lows), max(highs)
     amp_c = max(c_max - c_min, snap.atr * 2.0, snap.preco_atual * 0.01)
     niveis_extras = [
@@ -2874,6 +3429,7 @@ def _renderizar_grafico_matplotlib_hd(
     ax.set_ylim(y_min, y_max)
     ax.set_xlim(-1.0, n + 0.8)
 
+    # Faixas sombreadas de Suporte, Resistência e Golden Pocket Fibonacci (50% - 61.8%)
     banda_h = max(amp_c * 0.018, snap.atr * 0.15)
     if snap.suporte_consolidado_1 > 0 and y_min <= snap.suporte_consolidado_1 <= y_max:
         ax.axhspan(snap.suporte_consolidado_1 - banda_h, snap.suporte_consolidado_1 + banda_h, color="#10b981", alpha=0.14)
@@ -2894,6 +3450,7 @@ def _renderizar_grafico_matplotlib_hd(
 
     ax.axhline(snap.preco_atual, color="#e2e8f0", linewidth=0.9, linestyle=":", alpha=0.8)
 
+    # Candlesticks reais
     larg = 0.62
     for i in range(n):
         o, h, l, c = opens[i], highs[i], lows[i], closes[i]
@@ -2908,6 +3465,7 @@ def _renderizar_grafico_matplotlib_hd(
     ax.plot(xs, ema21_s, color="#2962ff", linewidth=1.5, label=f"EMA 21 ({snap.ema_21:.{snap.casas_decimais}f})", zorder=5)
     ax.legend(loc="upper left", facecolor="#1e222d", edgecolor="#2a2e39", labelcolor="#e2e8f0", fontsize=8.5)
 
+    # Etiquetas laterais direitas sem sobreposição
     etiquetas_raw = [
         (snap.resistencia_consolidada_1, f"RES 1: {snap.resistencia_consolidada_1:.{snap.casas_decimais}f}", "#0284c7"),
         (snap.preco_atual, f"ATUAL: {snap.preco_atual:.{snap.casas_decimais}f}", "#2563eb"),
@@ -2936,6 +3494,7 @@ def _renderizar_grafico_matplotlib_hd(
             bbox=dict(boxstyle="round,pad=0.28", facecolor=cor_bg, edgecolor="none", alpha=0.95),
         )
 
+    # Painel inferior: RSI(14) real + datas reais no eixo X
     ax_rsi.set_ylim(10, 90)
     ax_rsi.axhspan(30, 70, color="#1e293b", alpha=0.35)
     ax_rsi.axhline(70, color="#f43f5e", linestyle="--", linewidth=0.8, alpha=0.7)
@@ -2952,6 +3511,7 @@ def _renderizar_grafico_matplotlib_hd(
     ax_rsi.set_xticks(idxs_ticks)
     ax_rsi.set_xticklabels([_formatar_data_eixo_vela(ts_list[i], snap.intervalo) for i in idxs_ticks], fontsize=8.0, color="#9ca3af")
 
+    # Título institucional no topo com timestamp BRT
     hora_brt = dt.datetime.now(TZ_BRT).strftime("%d/%m/%Y %H:%M BRT")
     sinal_var = f"{snap.variacao_pct:+.2f}%"
     cor_titulo_var = "#10b981" if snap.variacao_pct >= 0 else "#f43f5e"
@@ -3551,13 +4111,11 @@ def responder_perguntas_chat(
 
         logger.info("📩 Comando/Mensagem recebida [%s | user=%s]: '%s'", chat_id_msg, nome_user, texto[:100])
 
-        # 1. Comando /start, /ajuda ou /menu
+        # 1. Comando /start, /ajuda ou /menu (curto e direto)
         if REGEX_COMANDO_START.search(texto):
             boas_vindas = (
-                f"Fala, <b>{html.escape(nome_user)}</b>! <b>Robô Magnata</b> na escuta com gráficos em tempo real.\n\n"
-                "Use os comandos rápidos do menu:\n"
-                "• <b>/sugestao</b> — Escaneia o mercado agora e entrega o melhor setup com gráfico.\n"
-                "• <b>/analise ATIVO</b> — Analisa qualquer ativo com gráfico real (ex: <b>/analise PETR4</b>, <b>/analise BTC 4h</b>, <b>/analise WIN 15m</b>, <b>/analise WDO</b>)."
+                "📊 <b>Robô Magnata</b> ativo (dados de 10 anos).\n"
+                "Use <b>/sugestao</b> ou <b>/analise TICKER</b> (ex: <b>/analise PETR4</b>)."
             )
             if enviar_telegram_html(boas_vindas, chat_id=chat_id_msg, reply_to_message_id=msg_id):
                 _registrar_turno_conversa(historico, chat_id_msg, nome_user, texto, boas_vindas)
@@ -3565,22 +4123,26 @@ def responder_perguntas_chat(
                 respondidas += 1
             continue
 
-        # 2. Clicou em /analise no menu sem informar o código do ativo junto -> pergunta qual ativo e aguarda resposta!
+        # 2. Clicou em /analise sem ticker -> mensagem de 1 linha + ForceReply automático!
         if eh_comando_analise_sem_ativo(texto, bot_username=bot_username):
             mapa_aguardando[user_id_str] = agora_ts
             mudou_estado = True
-            prompt_ativo = (
-                f"📊 <b>{html.escape(nome_user)}</b>, qual ativo você quer analisar?\n"
-                "Responda esta mensagem com o código ou envie direto:\n"
-                "• Ações / BDRs: <b>/analise PETR4</b> · <b>/analise VALE3 15m</b>\n"
-                "• Índice / Dólar: <b>/analise WIN 5m</b> · <b>/analise WDO 15m</b>\n"
-                "• Cripto / Ouro: <b>/analise BTC 4h</b> · <b>/analise SOL</b> · <b>/analise XAUUSD</b>"
+            prompt_ativo = "Digite o ticker do ativo (ex: <b>PETR4</b>, <b>BTC</b>, <b>WIN</b>):"
+            markup_reply = {
+                "force_reply": True,
+                "selective": True,
+                "input_field_placeholder": "Ex: PETR4, BTC, WIN...",
+            }
+            enviar_telegram_html(
+                prompt_ativo,
+                chat_id=chat_id_msg,
+                reply_to_message_id=msg_id,
+                reply_markup=markup_reply,
             )
-            enviar_telegram_html(prompt_ativo, chat_id=chat_id_msg, reply_to_message_id=msg_id)
             respondidas += 1
             continue
 
-        # 3. Verifica se o usuário pediu /sugestao ANTES de tentar caçar ticker solto
+        # 3. Verifica se o usuário pediu /sugestao ANTES de tentar caçar ticker solto (se começou com /sugestao)
         eh_cmd_sugestao_explicito = bool(REGEX_COMANDO_RANKING.search(texto.lower()))
         ativo_pedido = (
             None
@@ -3592,6 +4154,7 @@ def responder_perguntas_chat(
             )
         )
 
+        # Consome o estado "aguardando_ativo" assim que o usuário enviou o ativo
         if usuario_aguardando_ativo and user_id_str in mapa_aguardando:
             mapa_aguardando.pop(user_id_str, None)
             mudou_estado = True
@@ -3614,6 +4177,7 @@ def responder_perguntas_chat(
                     apenas_compra=not quer_venda,
                     excluir_simbolos=excluir_set,
                 )
+                # Para /sugestao usamos o layout técnico determinístico focado no #1 Ativo para 100% de fidelidade com o gráfico PNG anexo
                 resposta_html = formatar_painel_recomendacoes_html(
                     modalidade=modalidade_rec,
                     segmento=segmento_rec,
@@ -3636,22 +4200,19 @@ def responder_perguntas_chat(
                     logger.info("✅ /sugestao enviada com gráfico real de %s.", simb_foco)
                 continue
 
+            # Continuação de conversa via Reply direto ao bot (ex: "e no 15m?", "tenho 3000 reais")
             ultimo_simb = str(sessao_chat.get("ultimo_simbolo") or "")
             if eh_reply_ao_bot and ultimo_simb:
                 ativo_pedido = identificar_ativo_na_pergunta(ultimo_simb, eh_resposta_ao_bot=True)
 
             if not ativo_pedido:
-                ajuda_curta = (
-                    f"Fala, <b>{html.escape(nome_user)}</b>! Envie:\n"
-                    "• <b>/sugestao</b> — para eu escanear o mercado e sugerir um ativo com gráfico.\n"
-                    "• <b>/analise CODIGO</b> — para analisar um ativo específico (ex: <b>/analise PETR4</b>, <b>/analise BTC</b>, <b>/analise WIN 15m</b>)."
-                )
+                ajuda_curta = "Envie <b>/sugestao</b> ou digite o ticker (ex: <b>/analise PETR4</b>)."
                 if enviar_telegram_html(ajuda_curta, chat_id=chat_id_msg, reply_to_message_id=msg_id):
                     mudou_estado = True
                     respondidas += 1
                 continue
 
-        # 5. Comando /analise ATIVO (Análise técnica com velas 100% reais + Gráfico Candlestick HD)
+        # 5. Comando /analise ATIVO (Velas Reais + Backtest 10 Anos + Esperança Matemática + Teoria dos Jogos + Risco/Retorno)
         modalidade_pedido = detectar_modalidade_na_mensagem(texto)
         intervalo_pedido = extrair_intervalo_da_mensagem(texto)
         eh_pos_ativo = modalidade_pedido == "POSITION TRADE"
@@ -3662,10 +4223,7 @@ def responder_perguntas_chat(
         logger.info("📈 Executando /analise %s (%s - %s) para %s...", ativo_pedido.simbolo, intervalo_pedido, mod_final, nome_user)
         snap = extrair_dados_tradingview(ativo_pedido, intervalo_pedido, enriquecer_mtf=True)
         if not snap:
-            aviso_erro = (
-                f"Fala, <b>{html.escape(nome_user)}</b>! Não encontrei dados de mercado para <b>{html.escape(ativo_pedido.simbolo)}</b>. "
-                "Confira o código (ex: <b>/analise PETR4</b>, <b>/analise VALE3</b>, <b>/analise BTC</b>, <b>/analise WIN 15m</b> ou <b>/analise WDO</b>)."
-            )
+            aviso_erro = f"Ticker <b>{html.escape(ativo_pedido.simbolo)}</b> não encontrado. Ex: <b>PETR4</b>, <b>BTC</b>, <b>WIN</b>, <b>WDO</b>."
             enviar_telegram_html(aviso_erro, chat_id=chat_id_msg, reply_to_message_id=msg_id)
             continue
 
@@ -3682,10 +4240,12 @@ def responder_perguntas_chat(
             suporte_ref=snap.suporte_consolidado_1,
             resistencia_ref=snap.resistencia_consolidada_1,
         )
+        analisar_padrao_10_anos(ativo_pedido, snap, plano)
 
+        # Por padrão USAR_GEMINI_NO_CHAT = False -> ZERO gasto de tokens de IA!
         tem_duvida_aberta = bool(eh_reply_ao_bot or "?" in texto or valor_banca_user)
         resposta_html: Optional[str] = None
-        if tem_duvida_aberta:
+        if USAR_GEMINI_NO_CHAT and tem_duvida_aberta:
             contexto_ativo = _resumir_ativo_para_conversa(snap, plano, aprovado_pre, status_vies, valor_banca_usuario=valor_banca_user)
             resposta_html = conversar_como_trader_humano_gemini(
                 pergunta_usuario=texto,
@@ -3793,20 +4353,35 @@ def executar_ciclo_daytrade() -> int:
             bot_username or "OsMagnatasdaB3bot",
         )
 
-    # 3. Escuta contínua de 50 minutos (3000s) em Long-Polling (resposta em ~1-2 segundos, sem dormir!)
+    # 3. Ciclo contínuo 24/7 (50 min + auto-religamento): minera padrões em 10 anos em background
+    # (0 tokens de IA gastos, 0 mensagens sem ser chamado) e responde /sugestao e /analise em ~1s!
     default_listen = "3000" if os.environ.get("GITHUB_ACTIONS") == "true" else "0"
     segundos_escuta = int(os.environ.get("CHAT_LISTEN_SECONDS", default_listen) or default_listen)
     if segundos_escuta > 0:
-        logger.info("💬 Escuta contínua em tempo real ativa por %d segundos (Long-Polling 20s)...", segundos_escuta)
+        logger.info(
+            "🧬 Motor 24/7 ativo por %ds: minerando padrões de 10 anos em background (0 tokens) e escutando comandos...",
+            segundos_escuta,
+        )
         fim_ts = time.time() + segundos_escuta
+        ultima_mineracao_ts = 0.0
         while time.time() < fim_ts:
             restante = int(fim_ts - time.time())
             if restante <= 2:
                 break
+            # Minera 1 ativo a cada ~25s (evita bloqueio por excesso de requisições nas fontes de dados)
+            if (time.time() - ultima_mineracao_ts) >= 25.0:
+                ultima_mineracao_ts = time.time()
+                try:
+                    minerar_lote_radar_10_anos(qtd_ativos=1)
+                except Exception as exc:
+                    logger.warning("Aviso no radar 10 anos background: %s", str(exc)[:100])
+            restante = int(fim_ts - time.time())
+            if restante <= 1:
+                break
             responder_perguntas_chat(
                 historico,
                 bot_username=bot_username,
-                timeout_long_polling=min(20, max(2, restante - 1)),
+                timeout_long_polling=min(10, max(2, restante - 1)),
             )
 
     return enviados
