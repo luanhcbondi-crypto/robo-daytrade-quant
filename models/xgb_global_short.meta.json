@@ -1,0 +1,73 @@
+{
+  "modelo_id": "xgb_global_short",
+  "feature_schema_version": "xgb-quant-v1.0",
+  "feature_names": [
+    "ret_1_atr",
+    "ret_3_atr",
+    "ret_5_atr",
+    "ret_10_atr",
+    "ret_20_atr",
+    "dist_ema9_atr",
+    "dist_ema21_atr",
+    "dist_sma50_atr",
+    "dist_sma200_atr",
+    "spread_ema9_21_atr",
+    "spread_ema21_sma200_atr",
+    "rsi_14",
+    "delta_rsi_3",
+    "macd_hist_atr",
+    "adx_14",
+    "di_spread",
+    "candle_body_ratio",
+    "wick_asymmetry",
+    "atr_pct_close",
+    "vol_rel_20",
+    "pos_canal_45"
+  ],
+  "direcao": "VENDA",
+  "intervalo_base": "1d",
+  "horizonte_bars": 12,
+  "rr_alvo": 1.5,
+  "mult_atr_stop": 1.8,
+  "custo_r": 0.06,
+  "num_trees": 30,
+  "platt_a": 1.0,
+  "platt_b": 0.0,
+  "oos_samples": 15949,
+  "oos_folds": 5,
+  "oos_base_win_rate": 0.4043,
+  "oos_roc_auc": 0.4584,
+  "oos_brier_score": 0.2448,
+  "oos_logloss": 0.6832,
+  "oos_avg_win_net_r": 0.9954,
+  "oos_avg_loss_net_r": 0.9163,
+  "oos_top_quartile_ev_r": -0.2726,
+  "top_features_gain": [
+    [
+      "rsi_14",
+      31.23411750793457
+    ],
+    [
+      "ret_10_atr",
+      23.914138793945312
+    ],
+    [
+      "dist_ema21_atr",
+      23.33263397216797
+    ],
+    [
+      "dist_sma50_atr",
+      23.291959762573242
+    ],
+    [
+      "vol_rel_20",
+      23.1691951751709
+    ],
+    [
+      "spread_ema21_sma200_atr",
+      22.395389556884766
+    ]
+  ],
+  "trained_until_utc": "2026-11-20T00:00:00+00:00",
+  "created_at_utc": "2026-12-10T22:26:41.088398+00:00"
+}

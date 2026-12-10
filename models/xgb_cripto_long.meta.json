@@ -1,0 +1,73 @@
+{
+  "modelo_id": "xgb_cripto_long",
+  "feature_schema_version": "xgb-quant-v1.0",
+  "feature_names": [
+    "ret_1_atr",
+    "ret_3_atr",
+    "ret_5_atr",
+    "ret_10_atr",
+    "ret_20_atr",
+    "dist_ema9_atr",
+    "dist_ema21_atr",
+    "dist_sma50_atr",
+    "dist_sma200_atr",
+    "spread_ema9_21_atr",
+    "spread_ema21_sma200_atr",
+    "rsi_14",
+    "delta_rsi_3",
+    "macd_hist_atr",
+    "adx_14",
+    "di_spread",
+    "candle_body_ratio",
+    "wick_asymmetry",
+    "atr_pct_close",
+    "vol_rel_20",
+    "pos_canal_45"
+  ],
+  "direcao": "COMPRA",
+  "intervalo_base": "1d",
+  "horizonte_bars": 12,
+  "rr_alvo": 1.5,
+  "mult_atr_stop": 1.8,
+  "custo_r": 0.07,
+  "num_trees": 64,
+  "platt_a": 0.591033,
+  "platt_b": -0.180167,
+  "oos_samples": 20624,
+  "oos_folds": 5,
+  "oos_base_win_rate": 0.435,
+  "oos_roc_auc": 0.5197,
+  "oos_brier_score": 0.2454,
+  "oos_logloss": 0.684,
+  "oos_avg_win_net_r": 1.015,
+  "oos_avg_loss_net_r": 0.8366,
+  "oos_top_quartile_ev_r": 0.0512,
+  "top_features_gain": [
+    [
+      "rsi_14",
+      32.8116569519043
+    ],
+    [
+      "dist_ema21_atr",
+      29.313579559326172
+    ],
+    [
+      "di_spread",
+      28.387327194213867
+    ],
+    [
+      "pos_canal_45",
+      21.11605453491211
+    ],
+    [
+      "dist_sma200_atr",
+      20.407733917236328
+    ],
+    [
+      "atr_pct_close",
+      19.709585189819336
+    ]
+  ],
+  "trained_until_utc": "2026-11-26T00:00:00+00:00",
+  "created_at_utc": "2026-12-10T22:26:30.934136+00:00"
+}
