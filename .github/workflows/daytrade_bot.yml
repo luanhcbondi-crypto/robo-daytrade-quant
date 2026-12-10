@@ -55,13 +55,16 @@ jobs:
           USE_GEMINI_CHAT: "false"
           PYTHONUNBUFFERED: "1"
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
           git pull --rebase origin main || true
           python bot_daytrade.py
 
-          if [ -n "$(git status --porcelain historico.json)" ]; then
+      - name: Persistir estado do chat (historico.json) mesmo em caso de interrupção
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if [ -f "historico.json" ] && [ -n "$(git status --porcelain historico.json)" ]; then
             git add historico.json
             git commit -m "Atualiza estado do chat [skip ci]" || true
             git pull --rebase -X theirs origin main || true
@@ -74,6 +77,3 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           WF_FILE=$(echo "$GITHUB_WORKFLOW_REF" | sed -E 's|.*/\.github/workflows/([^@]+)@.*|\1|')
-          if [ -n "$WF_FILE" ]; then
-            gh workflow run "$WF_FILE" --ref "${GITHUB_REF_NAME:-main}" || true
-          fi
