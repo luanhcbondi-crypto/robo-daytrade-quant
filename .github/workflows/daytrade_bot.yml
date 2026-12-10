@@ -52,6 +52,7 @@ jobs:
           CHAT_LISTEN_SECONDS: "3000"
           ONLY_COMMANDS_MODE: "true"
           AUTO_SCAN_ENABLED: "false"
+          USE_GEMINI_CHAT: "false"
           PYTHONUNBUFFERED: "1"
         run: |
           git config user.name "github-actions[bot]"
