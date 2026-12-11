@@ -1,22 +1,14 @@
 {
-  "atualizado_em": "2026-12-11T16:50:41.359696-03:00",
+  "atualizado_em": "2026-12-11T18:06:51.273303-03:00",
   "bot_id": "9165595548",
-  "ultimo_update_id": 607063446,
+  "ultimo_update_id": 607063448,
   "sinais": [],
   "conversas_chat": {
     "-1004386607559": {
-      "ultimo_ts": 1797018641.359361,
-      "ultimo_simbolo": "BTCUSDT",
+      "ultimo_ts": 1797023211.273015,
+      "ultimo_simbolo": "BBAS3",
       "aguardando_ativo_usuarios": {},
       "mensagens": [
-        {
-          "autor": "Espartano",
-          "texto": "Vale3"
-        },
-        {
-          "autor": "Robô Magnata",
-          "texto": "📊 VALE3 (1D) — R$ 58,23 (-0.63%)\n♟️ Teoria dos Jogos: 🟡 ORDEM NO PULLBACK (Defesa Anti-Violinada)\n\n🧬 Padrão (9.9 anos): Tendência de Baixa Confirmada (140x · Acerto 37,9%)\n📈 Esperança Matemática: -0,06R/trade\n⚖️ Risco/Retorno: 1 : 1,5\n\n🎯 Entrada: Pullback em Fib 61.8% (R$ 66,76) ou Suporte R$ 56,81\n🛑 Stop: R$ 60,12 (-3.2%)\n🚀 Alvo 1: R$ 55,39  ·  Alvo 2: R$ 53,87"
-        },
         {
           "autor": "PEREGR1NO",
           "texto": "@OsMagnatasdaB3bot barra de 15 min do WIN no primeiro dia útil de Fevereiro de 2021 foi positiva ou negativa?"
@@ -40,6 +32,14 @@
         {
           "autor": "Robô Magnata",
           "texto": "📊 BTCUSDT (1D) — US$ 46.678,74 (-0.51%)\n🎯 Decisão Quant: ⚪ FICAR DE FORA (EV ≤ 0 · Proteger Banca)\n\n🧬 Padrão (10.0 anos): Sobrevenda Esticada no Fundo (105x · Acerto 48,7% (±9%))\n📈 Esperança Matemática: -0,02R/trade (líquida de custos)\n🌐 Macro: Fed 4,24% · US10Y 4,93% (Curva +0,15pp) · VIX 25,3 (SELETIVO)\n🕰️ Memória 10a: Juro Restritivo: 53x (Acerto 45,3% · EV -0,13R) · Choque 10a: 11/2017 (+82,3%"
+        },
+        {
+          "autor": "PEREGR1NO",
+          "texto": "Bbas3"
+        },
+        {
+          "autor": "Robô Magnata",
+          "texto": "📊 BBAS3 (1D) — R$ 15,32 (-1.92%)\n🎯 Decisão Quant: ⚪ FICAR DE FORA (EV ≤ 0 · Proteger Banca)\n\n🧬 Padrão (10.0 anos): Pullback Vendedor na EMA/Fib (73x · Acerto 37,3% (±10%))\n📈 Esperança Matemática: -0,19R/trade (líquida de custos)\n🌐 Macro: Selic 13,75% (IPCA 4,6% · Real Fisher +8,72%) · Fed 4,24% · VIX 25,3\n🕰️ Memória 10a: Juro Restritivo: 44x (Acerto 40,9% · EV -0,09R) · Choque 10a: 03/2020 (-41,6%"
         }
       ]
     }
