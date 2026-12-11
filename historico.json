@@ -1,22 +1,14 @@
 {
-  "atualizado_em": "2026-12-11T16:15:29.997453-03:00",
+  "atualizado_em": "2026-12-11T16:50:41.359696-03:00",
   "bot_id": "9165595548",
-  "ultimo_update_id": 607063444,
+  "ultimo_update_id": 607063446,
   "sinais": [],
   "conversas_chat": {
     "-1004386607559": {
-      "ultimo_ts": 1797016529.997278,
+      "ultimo_ts": 1797018641.359361,
       "ultimo_simbolo": "BTCUSDT",
       "aguardando_ativo_usuarios": {},
       "mensagens": [
-        {
-          "autor": "PEREGR1NO",
-          "texto": "BTC"
-        },
-        {
-          "autor": "Robô Magnata",
-          "texto": "📊 BTCUSDT (1D) — US$ 48.171,08 (-4.49%)\n♟️ Teoria dos Jogos: 🟡 ORDEM NO PULLBACK (Defesa Anti-Violinada)\n\n🧬 Padrão (10.0 anos): Tendência de Baixa Confirmada (140x · Acerto 46,4%)\n📈 Esperança Matemática: +0,01R/trade\n⚖️ Risco/Retorno: 1 : 1,5 (Risco ótimo: 0.5%)\n\n🎯 Entrada: Pullback em Fib 61.8% (US$ 66.256,23) ou Suporte US$ 40.832,87\n🛑 Stop: US$ 57.841,37 (-20.1%)\n🚀 Alvo 1: US$ 33.665,65  ·  Alv"
-        },
         {
           "autor": "Espartano",
           "texto": "Vale3"
@@ -40,6 +32,14 @@
         {
           "autor": "Robô Magnata",
           "texto": "📊 BTCUSDT (1D) — US$ 46.854,81 (-0.14%)\n🎯 Decisão Quant: ⚪ FICAR DE FORA (EV ≤ 0 · Proteger Banca)\n🕯️ Candle (1D): 🔴 NEGATIVA (Baixa) (-6,96%) · Barra de Força Vendedora (Marubozu) (Corpo 94% · Sup 0% · Inf 6%)\n\n🧬 Padrão (10.0 anos): Sobrevenda Esticada no Fundo (105x · Acerto 48,7% (±9%))\n📈 Esperança Matemática: -0,02R/trade (líquida de custos)\n🌐 Macro: Fed 4,24% · US10Y 4,93% (Curva +0,15pp) · V"
+        },
+        {
+          "autor": "PEREGR1NO",
+          "texto": "Btc"
+        },
+        {
+          "autor": "Robô Magnata",
+          "texto": "📊 BTCUSDT (1D) — US$ 46.678,74 (-0.51%)\n🎯 Decisão Quant: ⚪ FICAR DE FORA (EV ≤ 0 · Proteger Banca)\n\n🧬 Padrão (10.0 anos): Sobrevenda Esticada no Fundo (105x · Acerto 48,7% (±9%))\n📈 Esperança Matemática: -0,02R/trade (líquida de custos)\n🌐 Macro: Fed 4,24% · US10Y 4,93% (Curva +0,15pp) · VIX 25,3 (SELETIVO)\n🕰️ Memória 10a: Juro Restritivo: 53x (Acerto 45,3% · EV -0,13R) · Choque 10a: 11/2017 (+82,3%"
         }
       ]
     }
