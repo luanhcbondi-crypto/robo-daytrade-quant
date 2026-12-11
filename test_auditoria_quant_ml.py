@@ -1,4 +1,4 @@
-"""Suíte Formal de Testes Quantitativos, Geométricos, Anti-Leakage e XGBoost Real."""
+"""Suíte Formal de Testes Quantitativos, Geométricos, Anti-Leakage, Price Action (Candles) e XGBoost Real."""
 
 from __future__ import annotations
 
@@ -121,10 +121,10 @@ def test_reproducao_btcusdt_short_geometria_coerente() -> None:
     html_out = bot.formatar_resposta_analise_chat_html(snap, plano_pb, aud, "AGUARDAR REPIQUE")
     assert "Pullback Vendedor" in html_out
     assert "ou Suporte" not in html_out
+    assert "Candle (1D):" in html_out
 
 
 def test_vale3_ev_negativo_bloqueado_pela_trava_e_formatacao() -> None:
-    """Garante que setups com EV negativo (como VALE3 com -0,06R) jamais gerem call operacional."""
     snap = bot.SnapshotIndicadores(
         simbolo="VALE3",
         exchange="BMFBOVESPA",
@@ -186,7 +186,6 @@ def test_vale3_ev_negativo_bloqueado_pela_trava_e_formatacao() -> None:
 
 
 def test_sinal_short_alvos_corretos_e_microcap_abaixo_de_um_centavo() -> None:
-    """Valida que Short nunca imprime Resistência como Alvo e que ativos < US$ 0,01 mantêm geometria."""
     plano_micro = bot.calcular_gestao_risco(
         preco_entrada=0.000015,
         atr=0.0000012,
@@ -239,24 +238,18 @@ def test_sinal_short_alvos_corretos_e_microcap_abaixo_de_um_centavo() -> None:
     )
     aud = bot.AuditoriaIA(True, 86, "TENDENCIA_FORTE", "Venda confirmada.", "Parcial no alvo 1.")
     msg = bot.formatar_mensagem_sinal_html(snap_short, plano_short, aud)
-    assert "38,90" not in msg  # Resistência 2 jamais pode aparecer como Alvo de Short!
+    assert "38,90" not in msg
     assert bot._fmt_preco(plano_short.alvo_1, "R$", 2) in msg
 
 
 def test_anti_leakage_mutacao_futura_e_paridade_treino_inferencia() -> None:
-    """Prova matematicamente que mutar velas t+1..N não altera 1 único bit das features em t
-    e que a matriz de treino e o vetor de inferência ao vivo são bit-a-bit idênticos.
-    """
     velas = _gerar_serie_ohlcv_deterministica(n=310)
     idx_t = 245
 
     mat_treino = qxgb.extrair_matriz_features_causais(velas)
     vet_inferencia = qxgb.extrair_vetor_features_fechadas(velas, idx_t=idx_t)
-
-    # 1. Paridade 100% Treino vs Inferência
     np.testing.assert_allclose(vet_inferencia[0], mat_treino[idx_t], rtol=0.0, atol=0.0, equal_nan=True)
 
-    # 2. Mutação extrema de todas as velas futuras (idx_t + 1 em diante)
     velas_mutadas = list(velas)
     for k in range(idx_t + 1, len(velas_mutadas)):
         ts_k, o_k, h_k, l_k, c_k, v_k = velas_mutadas[k]
@@ -272,12 +265,10 @@ def test_anti_leakage_mutacao_futura_e_paridade_treino_inferencia() -> None:
 def test_separar_velas_fechadas_isola_candle_aberto() -> None:
     velas = _gerar_serie_ohlcv_deterministica(n=60, ts_inicial=1_700_000_000.0, passo_s=86400)
     ts_abertura_ultima = velas[-1][0]
-    # Simula consulta no meio do dia (12h após abertura da vela diária -> vela ainda não fechou!)
     fechadas, aberta = qxgb.separar_velas_fechadas(velas, intervalo="1d", agora_utc_ts=ts_abertura_ultima + 43200.0)
     assert len(fechadas) == 59
     assert aberta == velas[-1]
 
-    # Simula consulta após o fechamento da vela diária
     fechadas_pos, aberta_pos = qxgb.separar_velas_fechadas(velas, intervalo="1d", agora_utc_ts=ts_abertura_ultima + 86405.0)
     assert len(fechadas_pos) == 60
     assert aberta_pos is None
@@ -296,20 +287,18 @@ def test_purged_walk_forward_estritamente_cronologico_sem_overlap() -> None:
 
 
 def test_triple_barrier_perda_real_de_gap_e_desempate_pessimista() -> None:
-    opens = [100.0, 100.0, 88.0, 88.0]   # Barra 2 abre com gap brutal abaixo do stop (96.0)
+    opens = [100.0, 100.0, 88.0, 88.0]
     highs = [101.0, 101.0, 90.0, 90.0]
     lows = [99.0, 99.5, 87.0, 87.0]
     closes = [100.0, 100.2, 89.0, 89.0]
     atrs = [2.0, 2.0, 2.0, 2.0]
 
-    # Entrada em opens[1] = 100.0, mult_atr=2.0 -> r_unit = 4.0 (Stop = 96.0). Na barra 2, open = 88.0 -> -3.0R!
     res_gap = qxgb.simular_trade_triple_barrier(
         opens, highs, lows, closes, atrs, idx_sinal=0, direcao="COMPRA", horizonte_bars=3, mult_atr_stop=2.0, rr_alvo=1.5, custo_r=0.06
     )
     assert res_gap is not None
     assert res_gap[0] == pytest.approx(-3.06, abs=1e-4)
 
-    # Barra ambígua que toca tanto o Stop (96.0) quanto o Alvo (106.0) -> deve registrar derrota (-1.06R)
     opens2 = [100.0, 100.0]
     highs2 = [101.0, 108.0]
     lows2 = [99.0, 95.0]
@@ -361,12 +350,11 @@ def test_treino_serializacao_e_inferencia_real_xgboost(tmp_path: Path) -> None:
 
 
 def test_agregacao_4h_sem_repainting_historico() -> None:
-    ts0 = 1_700_006_400.0  # Alinhado a múltiplo exato de 4h UTC
+    ts0 = 1_700_006_400.0
     velas_1h = _gerar_serie_ohlcv_deterministica(n=40, ts_inicial=ts0, passo_s=3600)
     agg_40 = bot._agregar_velas_bloco(velas_1h, fator=4, screener="crypto")
     velas_41 = velas_1h + [(ts0 + 40 * 3600, 105.0, 106.0, 104.0, 105.5, 900_000.0)]
     agg_41 = bot._agregar_velas_bloco(velas_41, fator=4, screener="crypto")
-    # Todas as 10 velas 4h fechadas anteriores permanecem 100% imutáveis quando entra a 41ª hora!
     assert agg_40 == agg_41[: len(agg_40)]
 
 
@@ -414,7 +402,6 @@ def test_chat_roteamento_lotes_minicontratos_e_mascaramento_token() -> None:
 
 
 def test_modelos_producao_serializados_em_models_dir() -> None:
-    """Verifica os 10 artefatos reais v2.0 (.ubj e .meta.json) treinados via Purged Walk-Forward em `models/`."""
     esperados = (
         "xgb_b3_long",
         "xgb_b3_short",
@@ -446,7 +433,7 @@ def test_modelos_producao_serializados_em_models_dir() -> None:
         ("crypto", "BTCUSDT", "COMPRA"),
         ("crypto", "BTCUSDT", "VENDA"),
         ("brazil", "NVDC34", "COMPRA"),
-        ("brazil", "NVDC34", "VENDA"),  # Fallback automático p/ xgb_geral_short aprovado
+        ("brazil", "NVDC34", "VENDA"),
         ("cfd", "XAUUSD", "VENDA"),
     ):
         pred = qxgb.prever_probabilidade_xgboost(
@@ -461,7 +448,6 @@ def test_modelos_producao_serializados_em_models_dir() -> None:
         assert 0.05 <= pred.prob_vitoria_calibrada <= 0.92
         assert pred.fator_chave_shap != ""
 
-    # Gate de qualidade OOS: xgb_fx_metais_long (AUC OOS = 0.5000 < 0.510) entra honestamente em quarentena
     pred_quarentena = qxgb.prever_probabilidade_xgboost(
         velas=velas,
         intervalo="1d",
@@ -475,11 +461,10 @@ def test_modelos_producao_serializados_em_models_dir() -> None:
 
 
 def test_macro_release_lag_ipca_e_paridade_causal_29_features() -> None:
-    """Garante zero look-ahead no IPCA (+15d pós-fim do mês) e paridade bit-a-bit das 29 features."""
     meses_ipca = [(dt.date(2021, m, 1), 0.50) for m in range(1, 13)] + [
         (dt.date(2022, 1, 1), 0.50),
         (dt.date(2022, 2, 1), 0.50),
-        (dt.date(2022, 3, 1), 2.50),  # Choque inflacionário em março/2022
+        (dt.date(2022, 3, 1), 2.50),
     ]
     pares_ipca12 = macro._construir_ipca_12m_com_lag_divulgacao(meses_ipca, release_lag_dias=15)
     serie_ipca = macro.SerieTemporalAsOf(pares_ipca12)
@@ -488,14 +473,12 @@ def test_macro_release_lag_ipca_e_paridade_causal_29_features() -> None:
     ts_10_abr = dt.datetime(2022, 4, 10, 18, 0, tzinfo=dt.timezone.utc).timestamp()
     ts_16_abr = dt.datetime(2022, 4, 16, 12, 0, tzinfo=dt.timezone.utc).timestamp()
 
-    # Em 31/mar e 10/abr o IPCA de março AINDA NÃO FOI DIVULGADO pelo IBGE -> deve ver apenas fev/2022 (~6.17%)
     val_31_mar = serie_ipca.valor_asof(ts_31_mar)
     val_10_abr = serie_ipca.valor_asof(ts_10_abr)
     val_16_abr = serie_ipca.valor_asof(ts_16_abr)
     assert val_31_mar == pytest.approx(val_10_abr, abs=1e-4)
     assert val_16_abr > (val_10_abr + 1.8)
 
-    # Verifica imutabilidade causal das 29 features sob mutação macro futura
     velas = _gerar_serie_ohlcv_deterministica(n=260, ts_inicial=1_640_000_000.0)
     idx_t = 220
     ts_corte = velas[idx_t][0] + 86400.0
@@ -521,7 +504,6 @@ def test_macro_release_lag_ipca_e_paridade_causal_29_features() -> None:
     )
     np.testing.assert_allclose(vet_1[0], mat_1[idx_t], rtol=0.0, atol=0.0, equal_nan=True)
 
-    # Altera violentamente todos os pontos macro após `ts_corte`
     pares_mutados = [(ts, (val * 50.0 if ts > ts_corte else val)) for ts, val in base_pares]
     painel_mutado = macro.PainelMacro10Anos(
         selic_diaria=macro.SerieTemporalAsOf(pares_mutados),
@@ -554,7 +536,6 @@ def test_calendario_monetario_pre_copom_fomc() -> None:
 
 
 def test_memoria_historica_10a_atribuicao_causal_e_bloqueio_futuro() -> None:
-    """Garante atribuição correta de choques históricos (COVID-19 / FTX) e bloqueio estrito de eventos futuros."""
     ts_covid_ini = dt.datetime(2020, 3, 5, tzinfo=dt.timezone.utc).timestamp()
     ts_covid_fim = dt.datetime(2020, 3, 19, tzinfo=dt.timezone.utc).timestamp()
     ep_petr = mem10.atribuir_causa_economica_episodio(
@@ -581,7 +562,6 @@ def test_memoria_historica_10a_atribuicao_causal_e_bloqueio_futuro() -> None:
     )
     assert ep_btc.evento_id == "CRIPTO_QUEBRA_FTX_2022"
 
-    # Bloqueio anti-leakage: se `ts_limite_max` for dez/2019, nenhum evento de 2020+ pode vazar!
     ts_limite_2019 = dt.datetime(2019, 12, 31, tzinfo=dt.timezone.utc).timestamp()
     ep_bloqueado = mem10.atribuir_causa_economica_episodio(
         ts_ini=ts_covid_ini,
@@ -663,8 +643,8 @@ def test_resumo_conversa_short_sem_alvo_invertido_e_validador_pos_llm() -> None:
     assert "Resistência 1 (Alvo 1)" not in resumo
     assert f"Alvo 1 Oficial = {bot._fmt_preco(plano_s.alvo_1, 'R$', 2)}" in resumo
     assert "Cenário Macro Atual:" in resumo
+    assert "Candle Fechado (1D):" in resumo
 
-    # 1. Bloqueia ordem de compra/venda imediata contra FICAR DE FORA
     ok1, _ = bot._validar_fidelidade_resposta_llm(
         "O papel caiu bem, <b>venda agora</b> a mercado buscando queda forte nos próximos dias.",
         snap_s,
@@ -673,7 +653,6 @@ def test_resumo_conversa_short_sem_alvo_invertido_e_validador_pos_llm() -> None:
     )
     assert ok1 is False
 
-    # 2. Bloqueia inversão de chamar Resistência de Alvo em Short
     q_ativo = bot.ResultadoQuant10Anos(estrategia_teoria_jogos="🔴 VENDA AGORA (Estratégia Dominante)")
     ok2, _ = bot._validar_fidelidade_resposta_llm(
         "Operação de venda confirmada em PETR4, posicionando <b>alvo 1 na resistência</b> de R$ 37,40 com disciplina.",
@@ -683,7 +662,6 @@ def test_resumo_conversa_short_sem_alvo_invertido_e_validador_pos_llm() -> None:
     )
     assert ok2 is False
 
-    # 3. Bloqueia Stop Técnico adulterado pelo LLM
     ok3, _ = bot._validar_fidelidade_resposta_llm(
         "Operação vendedora alinhada na PETR4 com <b>stop técnico em R$ 41,90</b> e parcial no suporte.",
         snap_s,
@@ -692,7 +670,6 @@ def test_resumo_conversa_short_sem_alvo_invertido_e_validador_pos_llm() -> None:
     )
     assert ok3 is False
 
-    # 4. Aprova resposta fiel aos preços oficiais
     stop_fmt = bot._fmt_preco(plano_s.stop_loss, "R$", 2)
     alvo1_fmt = bot._fmt_preco(plano_s.alvo_1, "R$", 2)
     ok4, motivo4 = bot._validar_fidelidade_resposta_llm(
@@ -705,7 +682,6 @@ def test_resumo_conversa_short_sem_alvo_invertido_e_validador_pos_llm() -> None:
 
 
 def test_fisher_juro_real_exato_e_macro_intradiario_vs_diario() -> None:
-    """Prova o cálculo exato de Fisher (13,75% vs 4,60% -> +8,75%, não +9,15%) e filtro intradiário sem Selic/IPCA."""
     assert macro.calcular_juro_real_fisher_aa(13.75, 4.60) == pytest.approx(8.75, abs=0.01)
 
     est = macro.EstadoMacroPointInTime(
@@ -738,7 +714,6 @@ def test_fisher_juro_real_exato_e_macro_intradiario_vs_diario() -> None:
 
 
 def test_anti_dupla_contagem_regime_quando_amostra_inteira_mesmo_ciclo() -> None:
-    """Impede repetir `41x · 43,9%` como se fossem dois filtros independentes quando toda a janela teve o mesmo juro."""
     ts_base = 1_760_000_000.0
     velas_15m = _gerar_serie_ohlcv_deterministica(n=160, ts_inicial=ts_base - 60 * 86400.0, passo_s=900)
     pares_selic_alta = [(ts_base - 300 * 86400.0 + k * 86400.0, 13.75) for k in range(320)]
@@ -772,28 +747,23 @@ def test_anti_dupla_contagem_regime_quando_amostra_inteira_mesmo_ciclo() -> None
         ts_limite_max=ts_base,
     )
     assert mem_unico_regime.ocorrencias_mesmo_regime == 41
-    # Como 41/41 (100%) ocorreram no mesmo regime, `linha_resumo_curta` não pode duplicar a contagem!
     assert "41x" not in mem_unico_regime.linha_resumo_curta
 
 
 def test_ajuste_proventos_e_splits_velas_intradiarias_15m_b3() -> None:
-    """Garante ajuste retroativo de dividendo ex-data nas velas de 15m da B3 sem alterar a cotação atual."""
     ts_ex = 1_760_000_000.0
     velas_raw = [
-        (ts_ex - 1800.0, 40.00, 40.40, 39.80, 40.00, 100_000.0),  # Cum-dividendo (R$ 40,00 antes de R$ 2,00 de provento)
-        (ts_ex + 900.0, 38.00, 38.30, 37.90, 38.10, 120_000.0),   # Ex-dividendo (abriu em R$ 38,00 -> 0% de queda real!)
+        (ts_ex - 1800.0, 40.00, 40.40, 39.80, 40.00, 100_000.0),
+        (ts_ex + 900.0, 38.00, 38.30, 37.90, 38.10, 120_000.0),
     ]
     res0_fake = {"events": {"dividends": {"1": {"amount": 2.00, "date": ts_ex}}}}
     ajustadas = bot._ajustar_velas_intradiarias_proventos_yahoo(velas_raw, res0_fake, screener="brazil")
 
-    # Barra anterior à data-ex ajustada por (40 - 2)/40 = 0.95 -> fechamento ajustado = R$ 38,00 (elimina gap falso!)
     assert ajustadas[0][4] == pytest.approx(38.00, abs=1e-4)
-    # Barra atual pós-dividendo permanece 100% intacta em R$ 38,10
     assert ajustadas[1][4] == pytest.approx(38.10, abs=1e-4)
 
 
 def test_canal_estreito_petr4_15m_decisao_quant_e_ic95() -> None:
-    """Reproduz exatamente o cenário PETR4 (15M) com canal de R$ 0,25 (R$ 41,49–R$ 41,74) e 41 trades."""
     snap_15m = bot.SnapshotIndicadores(
         simbolo="PETR4",
         exchange="BMFBOVESPA",
@@ -856,7 +826,6 @@ def test_canal_estreito_petr4_15m_decisao_quant_e_ic95() -> None:
 
 
 def test_extrator_periodo_historico_datas_meses_anos_e_crises() -> None:
-    """Valida interpretação de datas pontuais, mês/ano, anos, janelas relativas e crises históricas."""
     agora_ref = dt.datetime(2026, 12, 11, 14, 0, tzinfo=dt.timezone.utc)
 
     p_dia = mem10.extrair_periodo_historico_da_pergunta("Quanto estava o dólar em 18/03/2020?", agora_utc=agora_ref)
@@ -874,26 +843,22 @@ def test_extrator_periodo_historico_datas_meses_anos_e_crises() -> None:
     p_rec = mem10.extrair_periodo_historico_da_pergunta("Qual foi a máxima histórica e maiores quedas da VALE3?", agora_utc=agora_ref)
     assert p_rec is not None and p_rec.eh_panorama_10a is True
 
-    # Pergunta do presente NÃO deve acionar busca de passado
     p_hoje = mem10.extrair_periodo_historico_da_pergunta("@bot por que o dólar está caindo hoje?", agora_utc=agora_ref)
     assert p_hoje is None
 
 
 def test_consulta_historica_10a_preco_tela_vs_dividendos_e_macro() -> None:
-    """Prova distinção entre preço nominal de tela da época e retorno total ajustado por dividendos + macro."""
     ts_mar_ini = dt.datetime(2020, 3, 2, 18, 0, tzinfo=dt.timezone.utc).timestamp()
     ts_mar_meio = dt.datetime(2020, 3, 18, 18, 0, tzinfo=dt.timezone.utc).timestamp()
     ts_mar_fim = dt.datetime(2020, 3, 30, 18, 0, tzinfo=dt.timezone.utc).timestamp()
     ts_hoje = dt.datetime(2026, 12, 10, 18, 0, tzinfo=dt.timezone.utc).timestamp()
 
-    # Preços nominais de tela em mar/2020 (R$ 25 -> mínima R$ 11,30 -> fechamento R$ 14,00) vs hoje R$ 41,40
     velas_nom = [
         (ts_mar_ini, 25.00, 25.50, 24.20, 25.00, 50_000_000.0),
         (ts_mar_meio, 12.50, 13.00, 11.30, 11.50, 95_000_000.0),
         (ts_mar_fim, 13.50, 14.30, 13.10, 14.00, 60_000_000.0),
         (ts_hoje, 41.10, 41.70, 40.90, 41.40, 35_000_000.0),
     ]
-    # Série ajustada por proventos (fator 0.35 em 2020 devido aos dividendos pagos entre 2021 e 2026)
     velas_adj = [
         (ts_mar_ini, 8.75, 8.925, 8.47, 8.75, 50_000_000.0),
         (ts_mar_meio, 4.375, 4.55, 3.955, 4.025, 95_000_000.0),
@@ -930,12 +895,11 @@ def test_consulta_historica_10a_preco_tela_vs_dividendos_e_macro() -> None:
         preco_atual_hoje=41.40,
     )
     assert res_mes.encontrou_dados is True
-    assert "R$ 11,30" in res_mes.card_html_deterministico  # Mínima nominal de tela preservada!
-    assert "R$ 14,00" in res_mes.card_html_deterministico  # Fechamento nominal de tela preservado!
+    assert "R$ 11,30" in res_mes.card_html_deterministico
+    assert "R$ 14,00" in res_mes.card_html_deterministico
     assert "COVID-19" in res_mes.card_html_deterministico
     assert "pico 82,7" in res_mes.card_html_deterministico
 
-    # Consulta pontual em 18/03/2020 deve mostrar tanto preço nominal quanto retorno total c/ dividendos até hoje
     periodo_dia = mem10.extrair_periodo_historico_da_pergunta("Quanto custava PETR4 em 18/03/2020?")
     assert periodo_dia is not None
     res_dia = mem10.consultar_dados_historicos_10a(
@@ -954,9 +918,9 @@ def test_consulta_historica_10a_preco_tela_vs_dividendos_e_macro() -> None:
 
 
 def test_roteamento_hibrido_arroba_causal_e_panorama_macro() -> None:
-    """Garante que @menção causal ativa explicação/drivers, enquanto `/analise PETR4` puro não é confundido."""
     assert bot.REGEX_PERGUNTA_CAUSAL_OU_MACRO.search("@OsMagnatasdaB3bot por que o dólar está caindo hoje?") is not None
     assert bot.REGEX_PERGUNTA_CAUSAL_OU_MACRO.search("@OsMagnatasdaB3bot o que explica a queda da Petrobras") is not None
+    assert bot.REGEX_PERGUNTA_CAUSAL_OU_MACRO.search("@OsMagnatasdaB3bot barra de 15 min do WIN foi positiva?") is not None
     assert bot.REGEX_PERGUNTA_CAUSAL_OU_MACRO.search("/analise PETR4 15m") is None
     assert bot.REGEX_PERGUNTA_CAUSAL_OU_MACRO.search("/sugestao") is None
 
@@ -971,5 +935,90 @@ def test_roteamento_hibrido_arroba_causal_e_panorama_macro() -> None:
     assert ctx_m != ""
 
 
+def test_analise_candles_price_action_e_consulta_intraday_win_csv(tmp_path: Path) -> None:
+    """Valida leitura completa de Price Action (Martelo, Engolfo, Marubozu, Doji),
+    primeiro dia útil sem vazamento de março, formatação de pontos sem bug e leitura de CSV local WIN_15m.
+    """
+    # 1. Padrões de candle
+    pa_forca = mem10.analisar_candle_price_action((1_612_180_800.0, 115000.0, 117600.0, 114900.0, 117500.0, 1000.0))
+    assert pa_forca.eh_positiva is True
+    assert "Força Compradora" in pa_forca.padrao_candle
 
+    pa_martelo = mem10.analisar_candle_price_action((1_612_180_800.0, 100.0, 100.5, 95.0, 100.4, 1000.0))
+    assert "Martelo" in pa_martelo.padrao_candle or "Libélula" in pa_martelo.padrao_candle
 
+    pa_engolfo = mem10.analisar_candle_price_action(
+        (1_612_181_700.0, 99.0, 103.5, 98.8, 103.2, 2000.0),
+        vela_anterior=(1_612_180_800.0, 102.0, 102.5, 99.5, 100.0, 1500.0),
+    )
+    assert pa_engolfo.padrao_candle == "Engolfo de Alta"
+
+    # 2. Pergunta do usuário sobre WIN 15 min no 1º dia útil de Fevereiro de 2021
+    pergunta = "@OsMagnatasdaB3bot barra de 15 min do WIN no primeiro dia útil de Fevereiro de 2021 foi positiva ou negativa?"
+    periodo = mem10.extrair_periodo_historico_da_pergunta(pergunta)
+    assert periodo is not None
+    assert periodo.eh_data_pontual is True
+    assert periodo.selecao_pontual == "primeiro"
+
+    ativo_win = bot.identificar_ativo_na_pergunta(pergunta, bot_username="OsMagnatasdaB3bot")
+    assert ativo_win is not None and ativo_win.simbolo == "IBOV"
+    assert bot._extrair_timeframe_explicito(pergunta) == "15m"
+
+    # Sem CSV local: avisa limitação 15m/IBOV e analisa o candle diário 1D exato de 01/02/2021 sem vazar 01/03/2021
+    aviso = bot._avaliar_limitacao_consulta_historica(pergunta, periodo, ativo_win, tf_explicito="15m", tem_velas_intraday=False)
+    assert "15M" in aviso and "IBOV" in aviso
+
+    velas_d = [
+        (dt.datetime(2021, 2, 1, 13, 0, tzinfo=dt.timezone.utc).timestamp(), 115093.0, 118200.0, 115050.0, 117518.0, 1000.0),
+        (dt.datetime(2021, 2, 26, 13, 0, tzinfo=dt.timezone.utc).timestamp(), 112000.0, 112500.0, 109827.0, 110035.0, 1000.0),
+        (dt.datetime(2021, 3, 1, 13, 0, tzinfo=dt.timezone.utc).timestamp(), 110036.0, 112000.0, 109900.0, 110335.0, 1000.0),
+    ]
+    res_sem_csv = mem10.consultar_dados_historicos_10a(
+        periodo=periodo,
+        painel_macro=None,
+        simbolo="IBOV",
+        screener="brazil",
+        moeda="pts",
+        casas_decimais=0,
+        velas_nominais_10a=velas_d,
+        velas_ajustadas_10a=velas_d,
+        aviso_limitacao=aviso,
+    )
+    assert res_sem_csv.encontrou_dados is True
+    assert "01/02/2021" in res_sem_csv.card_html_deterministico
+    assert "01/03/2021" not in res_sem_csv.card_html_deterministico
+    assert "115.093 pts" in res_sem_csv.card_html_deterministico
+    assert "115,093" not in res_sem_csv.card_html_deterministico
+    assert "POSITIVA" in res_sem_csv.card_html_deterministico
+
+    # 3. Com CSV local ProfitChart (WIN_15m.csv) -> lê a 1ª barra exata de 15m de 01/02/2021!
+    csv_file = tmp_path / "WIN_15m.csv"
+    csv_file.write_text(
+        "Data;Hora;Abertura;Maxima;Minima;Fechamento;Volume\n"
+        "01/02/2021;09:00;116200;116950;116100;116850;45000\n"
+        "01/02/2021;09:15;116850;117000;116600;116700;38000\n",
+        encoding="utf-8",
+    )
+    velas_csv, fonte_csv = bot._carregar_velas_csv_local(
+        ativo_win, "15m", periodo.ts_inicio, periodo.ts_fim, texto_original=pergunta, base_dir=tmp_path
+    )
+    assert len(velas_csv) == 2
+    assert "WIN_15m.csv" in fonte_csv
+
+    res_com_csv = mem10.consultar_dados_historicos_10a(
+        periodo=periodo,
+        painel_macro=None,
+        simbolo="WIN",
+        screener="brazil",
+        moeda="pts",
+        casas_decimais=0,
+        velas_nominais_10a=velas_d,
+        velas_ajustadas_10a=velas_d,
+        velas_intraday_periodo=velas_csv,
+        intervalo_intraday="15m",
+        fonte_intraday=fonte_csv,
+    )
+    assert "01/02/2021 09:00 BRT" in res_com_csv.card_html_deterministico
+    assert "POSITIVA (Alta)" in res_com_csv.card_html_deterministico
+    assert "116.200 pts" in res_com_csv.card_html_deterministico
+    assert "116.850 pts" in res_com_csv.card_html_deterministico

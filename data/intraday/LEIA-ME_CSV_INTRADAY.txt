@@ -1,0 +1,25 @@
+========================================================================
+OPCIONAL: COMO LIBERAR CANDLES ANTIGOS DE 15m DO WIN/WDO/B3 (PROFIT/MT5)
+========================================================================
+
+As fontes gratuitas da internet (Yahoo Finance) só guardam candles de
+5m/15m/30m da B3 dos últimos 60 dias, e não têm contratos futuros vencidos
+(como WING21).
+
+Se você quiser que o robô analise candles antigos de 15 minutos do WIN,
+WDO ou ações da B3 (como 01/02/2021):
+
+1. No ProfitChart, Tryd ou MetaTrader 5, exporte os dados históricos
+   do gráfico desejado em formato CSV (com Data, Hora, Abertura, Máxima,
+   Mínima, Fechamento, Volume).
+2. Renomeie o arquivo seguindo o padrão ATIVO_TIMEFRAME.csv:
+     - WIN_15m.csv   (para Mini-Índice 15 minutos)
+     - WIN_5m.csv    (para Mini-Índice 5 minutos)
+     - WDO_15m.csv   (para Mini-Dólar 15 minutos)
+     - PETR4_15m.csv (para Petrobras 15 minutos)
+3. Coloque o arquivo dentro da pasta data/intraday/ no seu GitHub.
+
+Exemplo de linhas aceitas no CSV (separado por ; ou ,):
+Data;Hora;Abertura;Maxima;Minima;Fechamento;Volume
+01/02/2021;09:00;116200;116950;116100;116850;45000
+01/02/2021;09:15;116850;117000;116600;116700;38000

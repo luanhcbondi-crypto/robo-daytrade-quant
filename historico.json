@@ -1,14 +1,30 @@
 {
-  "atualizado_em": "2026-12-11T14:30:03.994929-03:00",
+  "atualizado_em": "2026-12-10T14:08:53.497552-03:00",
   "bot_id": "9165595548",
-  "ultimo_update_id": 607063441,
+  "ultimo_update_id": 607063277,
   "sinais": [],
   "conversas_chat": {
     "-1004386607559": {
-      "ultimo_ts": 1797008891.08453,
-      "ultimo_simbolo": "IBOV",
+      "ultimo_ts": 1796903475.326365,
+      "ultimo_simbolo": "VALE3",
       "aguardando_ativo_usuarios": {},
       "mensagens": [
+        {
+          "autor": "PEREGR1NO",
+          "texto": "BTC"
+        },
+        {
+          "autor": "Robô Magnata",
+          "texto": "📊 BTCUSDT (1D) — US$ 48.207,75 (-4.41%)\n♟️ Teoria dos Jogos: 🟡 ORDEM NO PULLBACK (Defesa Anti-Violinada)\n\n🧬 Padrão (10.0 anos): Tendência de Baixa Confirmada (140x · Acerto 46,4%)\n📈 Esperança Matemática: +0,01R/trade\n⚖️ Risco/Retorno: 1 : 1,5 (Risco ótimo: 0.5%)\n\n🎯 Entrada: Pullback em Fib 61.8% (US$ 66.256,23) ou Suporte US$ 40.832,87\n🛑 Stop: US$ 57.841,37 (-20.0%)\n🚀 Alvo 1: US$ 33.757,33  ·  Alv"
+        },
+        {
+          "autor": "PEREGR1NO",
+          "texto": "/sugestao@OsMagnatasdaB3bot"
+        },
+        {
+          "autor": "Robô Magnata",
+          "texto": "🏆 Melhor Padrão (10 Anos) · SWING TRADE\n📊 BTCUSDT (1D) — US$ 48.253,79 (-4.32%)\n♟️ Teoria dos Jogos: 🟡 ORDEM NO PULLBACK (Defesa Anti-Violinada)\n\n🧬 Padrão (10.0a): Tendência de Baixa Confirmada (140x · Acerto 46,4%)\n📈 Esperança Mat.: +0,01R/trade · Risco/Retorno: 1 : 1,5 · Banca ótima: 0,5%\n\n🎯 Entrada: US$ 48.253,79 (Fib 61.8%: US$ 66.256,23)\n🛑 Stop: US$ 57.841,37 (-19.9%) · 🚀 Alvos: US$ 33.872,43"
+        },
         {
           "autor": "PEREGR1NO",
           "texto": "BTC"
@@ -24,22 +40,6 @@
         {
           "autor": "Robô Magnata",
           "texto": "📊 VALE3 (1D) — R$ 58,23 (-0.63%)\n♟️ Teoria dos Jogos: 🟡 ORDEM NO PULLBACK (Defesa Anti-Violinada)\n\n🧬 Padrão (9.9 anos): Tendência de Baixa Confirmada (140x · Acerto 37,9%)\n📈 Esperança Matemática: -0,06R/trade\n⚖️ Risco/Retorno: 1 : 1,5\n\n🎯 Entrada: Pullback em Fib 61.8% (R$ 66,76) ou Suporte R$ 56,81\n🛑 Stop: R$ 60,12 (-3.2%)\n🚀 Alvo 1: R$ 55,39  ·  Alvo 2: R$ 53,87"
-        },
-        {
-          "autor": "PEREGR1NO",
-          "texto": "@OsMagnatasdaB3bot  barra de 15 min do primeiro dia útil de Fevereiro de 2021 foi positiva ou negativa"
-        },
-        {
-          "autor": "Robô Magnata",
-          "texto": "🕰️ Cenário Macro — 02/2021\n🌐 Macro na Época: Selic 2,00% (IPCA 4,6% · Real -2,5%) · Fed 0,04% · US10Y 1,46% · VIX 27,9 (pico 30,2)\n\n📌 Contexto Econômico: Liquidez Recorde: Fed a 0%, Juros Reais Negativos e Selic a 2,00% (2020–2021) — Estímulos fiscais e monetários sincronizados impulsionaram forte expansão de múltiplos em ações, recorde no ouro e ciclo de alta cripto pós-halving de 2020."
-        },
-        {
-          "autor": "PEREGR1NO",
-          "texto": "@OsMagnatasdaB3bot barra de 15 min do WIN no primeiro dia útil de Fevereiro de 2021 foi positiva ou negativa?"
-        },
-        {
-          "autor": "Robô Magnata",
-          "texto": "🕰️ IBOV — 02/2021 (01/02/2021 a 01/03/2021)\n💵 De / Para (Tela): 115,093 pts → 110,335 pts (-4,1%)\n📊 Extremos no Período: Máx 121.117 pts (05/02/2021) · Mín 109.827 pts (26/02/2021)\n\n🌐 Macro na Época: Selic 2,00% (IPCA 4,6% · Real -2,5%) · Fed 0,04% · US10Y 1,46% · VIX 27,9 (pico 30,2)\n\n📌 Contexto Econômico: Liquidez Recorde: Fed a 0%, Juros Reais Negativos e Selic a 2,00% (2020–2021) — Estímulos f"
         }
       ]
     }

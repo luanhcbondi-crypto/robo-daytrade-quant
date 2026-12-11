@@ -1,0 +1,61 @@
+========================================================================
+COMO ATUALIZAR O SEU ROBÔ NO GITHUB (PASSO A PASSO SEM SABER CÓDIGO)
+========================================================================
+
+Este pacote contém APENAS os arquivos atualizados do seu bot.
+Você NÃO precisa apagar nada no seu GitHub! Os seus modelos treinados
+(pasta models/), os eventos macro (pasta data/) e a automação (.github/)
+continuam lá intactos.
+
+PASSO 1 — DESCOMPACTAR ESTE ZIP
+  1. No seu computador, clique com o botão direito neste arquivo .zip.
+  2. Clique em "Extrair tudo..." (Windows) ou dê dois cliques (Mac).
+  3. Vai abrir uma pasta com os arquivos:
+       - bot_daytrade.py
+       - memoria_historica_10a.py
+       - test_auditoria_quant_ml.py
+       - pasta "data" (opcional, só com instruções para CSV do Profit/MT5)
+
+PASSO 2 — SUBIR OS ARQUIVOS NO GITHUB
+  1. Abra a página inicial do seu repositório do robô no GitHub.
+  2. Clique no botão "Add file" (canto superior direito da lista de arquivos).
+  3. Clique em "Upload files".
+  4. Arraste os 3 arquivos abaixo para dentro da janela do GitHub:
+       - bot_daytrade.py
+       - memoria_historica_10a.py
+       - test_auditoria_quant_ml.py
+     (O GitHub vai substituir automaticamente apenas esses 3 arquivos!)
+  5. Role até o final da página e clique no botão verde "Commit changes".
+
+PRONTO! Na próxima execução automática do GitHub Actions o bot já estará
+rodando com o novo Analista de Candles!
+
+------------------------------------------------------------------------
+O QUE MUDOU NO ROBÔ AGORA?
+------------------------------------------------------------------------
+1. LEITURA DE CANDLES (PRICE ACTION) EM TODAS AS ANÁLISES:
+   - Todo comando /analise TICKER e toda pergunta com @menção agora mostra
+     o resultado da vela (Positiva/Negativa), Abertura, Máxima, Mínima,
+     Fechamento, % de corpo, % de pavio superior/inferior e o padrão
+     (Barra de Força/Marubozu, Martelo, Estrela Cadente, Doji, Engolfo,
+     Inside Bar, Outside Bar).
+
+2. CANDLES INTRADIÁRIOS HISTÓRICOS (5m / 15m / 30m / 1h / 4h):
+   - CRIPTO (BTC, ETH, SOL, etc.): busca candles de 15m/5m/1h/4h de
+     QUALQUER ANO (ex.: 2021) direto da Binance!
+   - B3 / AÇÕES / DÓLAR / WIN (últimos 60 dias p/ 15m e 730 dias p/ 1h):
+     busca o candle intradiário exato da data/horário pedido!
+   - B3 / WIN ANTIGO (ex.: 15m de 2021): o Yahoo Finance gratuito não
+     guarda candles de 15 min antigos nem contratos futuros vencidos
+     (como WING21). O bot agora avisa isso com clareza na 1ª linha e
+     analisa a vela diária (1D) daquele pregão exato (ex.: 01/02/2021).
+   - BÔNUS: Se você exportar o histórico de 15m do ProfitChart ou
+     MetaTrader 5 em CSV e subir na pasta data/intraday/ com o nome
+     WIN_15m.csv, o bot passa a ler até os candles de 15m do WIN de 2021!
+
+3. CORREÇÕES DE BUGS ANTERIORES:
+   - Reconhece "primeiro dia útil" e "último dia útil" de qualquer mês/ano.
+   - Corrigido o vazamento de +1 dia que puxava 01/03/2021 para fevereiro.
+   - Corrigido o erro de vírgula no milhar (agora mostra 115.093 pts em
+     vez de 115,093 pts).
+   - Macro histórico agora reflete a data exata consultada.
