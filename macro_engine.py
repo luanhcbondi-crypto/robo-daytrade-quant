@@ -171,6 +171,34 @@ class PainelMacro10Anos:
 
 
 _PAINEL_MACRO_MEMORIA: Optional[Tuple[float, PainelMacro10Anos]] = None
+_CACHE_DRIVERS_INTRADIARIOS: Dict[str, Tuple[float, float, float]] = {}
+_TTL_DRIVER_INTRADIARIO_S = 180.0
+
+_MAPA_ADR_B3: Dict[str, str] = {
+    "PETR4": "PBR",
+    "PETR3": "PBR-A",
+    "VALE3": "VALE",
+    "ITUB4": "ITUB",
+    "BBDC4": "BBD",
+    "BBDCA": "BBD",
+    "ABEV3": "ABEV",
+    "GGBR4": "GGB",
+    "CSNA3": "SID",
+    "SUZB3": "SUZ",
+    "SBSP3": "SBS",
+    "CMIG4": "CIG",
+    "ERJ3": "ERJ",
+    "EMBR3": "ERJ",
+}
+
+
+def calcular_juro_real_fisher_aa(taxa_nominal_aa: float, inflacao_aa: float) -> float:
+    """Equação Exata de Fisher: (1 + r_real) = (1 + i_nominal) / (1 + pi_inflacao)."""
+    denom = 1.0 + (inflacao_aa / 100.0)
+    if denom <= 0.05:
+        return round(taxa_nominal_aa - inflacao_aa, 2)
+    r_real = (((1.0 + (taxa_nominal_aa / 100.0)) / denom) - 1.0) * 100.0
+    return round(r_real, 2)
 
 
 # ==============================================================================
@@ -692,10 +720,10 @@ def obter_estado_macro_asof(
     selic = painel.selic_diaria.valor_asof(ts_q, 10.5)
     selic_63 = painel.selic_diaria.valor_asof(ts_q - 90.0 * 86400.0, selic)
     ipca12 = painel.ipca_12m_divulgado.valor_asof(ts_q, 4.5)
-    juro_real_br = round(selic - ipca12, 2)
+    juro_real_br = calcular_juro_real_fisher_aa(selic, ipca12)
     var_selic = round(selic - selic_63, 2)
 
-    if var_selic >= 0.25 or juro_real_br >= 6.5:
+    if var_selic >= 0.25 or juro_real_br >= 6.0:
         ciclo_br = "RESTRITIVO / HAWKISH" if var_selic >= 0.25 else "JURO REAL CONTRACIONISTA"
     elif var_selic <= -0.25 or juro_real_br <= 3.0:
         ciclo_br = "EXPANSIONISTA / CORTE"
@@ -706,7 +734,7 @@ def obter_estado_macro_asof(
     us10 = painel.us10y.valor_asof(ts_q, 4.2)
     us2 = painel.us2y.valor_asof(ts_q, 4.1)
     cpi_us = painel.us_cpi_12m_divulgado.valor_asof(ts_q, 2.8)
-    us_real = painel.us_real_10y.valor_asof(ts_q, round(us10 - cpi_us, 2))
+    us_real = painel.us_real_10y.valor_asof(ts_q, calcular_juro_real_fisher_aa(us10, cpi_us))
     curva = round(us10 - us2, 2)
 
     jan_vix = painel.vix.janela_asof(ts_q, 60)
@@ -759,12 +787,107 @@ def obter_estado_macro_asof(
     )
 
 
-def formatar_linha_macro_curta(estado: EstadoMacroPointInTime, screener: str) -> str:
-    """Formata resumo macroeconômico enxuto de 1 linha adaptado ao mercado do ativo."""
+def _obter_cotacao_driver_rapida(
+    simbolo_yf: str,
+    http_get: Optional[Callable[..., Any]] = None,
+) -> Optional[Tuple[float, float]]:
+    """Retorna `(preco_atual, variacao_pct_dia)` com cache de 3 min para drivers intradiários."""
+    agora_m = time.monotonic()
+    if simbolo_yf in _CACHE_DRIVERS_INTRADIARIOS:
+        ts_c, p_c, v_c = _CACHE_DRIVERS_INTRADIARIOS[simbolo_yf]
+        if (agora_m - ts_c) <= _TTL_DRIVER_INTRADIARIO_S:
+            return p_c, v_c
+
+    getter = http_get or requests.get
+    try:
+        resp = getter(
+            f"https://query2.finance.yahoo.com/v8/finance/chart/{simbolo_yf}",
+            params={"interval": "1d", "range": "5d", "includePrePost": "false"},
+            headers=_HEADERS_MACRO,
+            timeout=4,
+        )
+        if getattr(resp, "status_code", 0) != 200:
+            return None
+        res0 = ((resp.json() or {}).get("chart", {}).get("result") or [{}])[0] or {}
+        meta = res0.get("meta") or {}
+        closes = [
+            float(x)
+            for x in (((res0.get("indicators", {}).get("quote") or [{}])[0] or {}).get("close") or [])
+            if x is not None and float(x) > 0
+        ]
+        p_atual = float(meta.get("regularMarketPrice") or (closes[-1] if closes else 0.0))
+        p_ant = float(meta.get("chartPreviousClose") or meta.get("previousClose") or (closes[-2] if len(closes) >= 2 else p_atual))
+        if p_atual <= 0:
+            return None
+        var_pct = ((p_atual - p_ant) / p_ant * 100.0) if p_ant > 0 else 0.0
+        _CACHE_DRIVERS_INTRADIARIOS[simbolo_yf] = (agora_m, p_atual, var_pct)
+        return p_atual, var_pct
+    except Exception:
+        return None
+
+
+def formatar_linha_macro_curta(
+    estado: EstadoMacroPointInTime,
+    screener: str,
+    intervalo: str = "1d",
+    simbolo: str = "",
+    permitir_rede_intraday: bool = True,
+) -> str:
+    """Formata resumo macroeconômico enxuto adaptado tanto ao mercado quanto ao horizonte temporal:
+    - Swing/Position (`4h`, `1d`, `1w`): Ciclo Monetário (Selic/IPCA/Juro Real de Fisher, Fed, Curva 10Y-2Y e VIX).
+    - Day Trade Intradiário (`5m`, `15m`, `30m`, `1h`): Fatores de fluxo em tempo real (Brent, Dólar, ADR/EWZ, S&P/DXY e VIX),
+      evitando poluir gráficos curtos com variáveis mensais estáticas.
+    """
     alerta_ev = f" · ⚠️ {estado.proximo_evento_monetario} em {estado.horas_ate_evento:.0f}h" if estado.alerta_risco_evento else ""
-    if (screener or "").lower() == "brazil":
+    tf = (intervalo or "1d").strip().lower()
+    scr = (screener or "").strip().lower()
+    sim = (simbolo or "").strip().upper()
+
+    if tf in ("5m", "15m", "30m", "1h"):
+        partes_intra: List[str] = []
+        if permitir_rede_intraday:
+            if scr == "brazil" and not sim.endswith("34"):
+                if sim in ("PETR4", "PETR3", "PRIO3", "RECV3", "BRAV3"):
+                    brent = _obter_cotacao_driver_rapida("BZ=F")
+                    if brent:
+                        partes_intra.append(f"Brent US$ {brent[0]:.2f} ({brent[1]:+.1f}%)")
+                usd = _obter_cotacao_driver_rapida("BRL=X")
+                if usd:
+                    partes_intra.append(f"Dólar R$ {usd[0]:.2f} ({usd[1]:+.1f}%)")
+                adr_sym = _MAPA_ADR_B3.get(sim)
+                if adr_sym:
+                    adr = _obter_cotacao_driver_rapida(adr_sym)
+                    if adr:
+                        partes_intra.append(f"ADR {adr_sym} {adr[1]:+.1f}%")
+                else:
+                    ewz = _obter_cotacao_driver_rapida("EWZ")
+                    if ewz:
+                        partes_intra.append(f"EWZ {ewz[1]:+.1f}%")
+            elif scr == "crypto":
+                if sim != "BTCUSDT":
+                    btc = _obter_cotacao_driver_rapida("BTC-USD")
+                    if btc:
+                        partes_intra.append(f"BTC {btc[1]:+.1f}%")
+                sp = _obter_cotacao_driver_rapida("ES=F")
+                if sp:
+                    partes_intra.append(f"S&P Fut {sp[1]:+.1f}%")
+                dxy = _obter_cotacao_driver_rapida("DX-Y.NYB")
+                if dxy:
+                    partes_intra.append(f"DXY {dxy[0]:.1f} ({dxy[1]:+.1f}%)")
+            else:
+                sp = _obter_cotacao_driver_rapida("ES=F")
+                if sp:
+                    partes_intra.append(f"S&P Fut {sp[1]:+.1f}%")
+                dxy = _obter_cotacao_driver_rapida("DX-Y.NYB")
+                if dxy:
+                    partes_intra.append(f"DXY {dxy[0]:.1f} ({dxy[1]:+.1f}%)")
+
+        partes_intra.append(f"VIX {estado.vix_nivel:.1f} ({estado.regime_liquidez_global.split()[0]})")
+        return (" · ".join(partes_intra) + alerta_ev).replace(".", ",")
+
+    if scr == "brazil" and not sim.endswith("34"):
         return (
-            f"Selic {estado.selic_meta_aa:.2f}% (IPCA {estado.ipca_12m_aa:.1f}% · Real {estado.juro_real_br_aa:+.1f}%) · "
+            f"Selic {estado.selic_meta_aa:.2f}% (IPCA {estado.ipca_12m_aa:.1f}% · Real Fisher {estado.juro_real_br_aa:+.2f}%) · "
             f"Fed {estado.fed_funds_aa:.2f}% · VIX {estado.vix_nivel:.1f}{alerta_ev}"
         ).replace(".", ",")
     return (

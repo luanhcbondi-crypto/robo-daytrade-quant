@@ -704,3 +704,155 @@ def test_resumo_conversa_short_sem_alvo_invertido_e_validador_pos_llm() -> None:
     assert ok4 is True, motivo4
 
 
+def test_fisher_juro_real_exato_e_macro_intradiario_vs_diario() -> None:
+    """Prova o cálculo exato de Fisher (13,75% vs 4,60% -> +8,75%, não +9,15%) e filtro intradiário sem Selic/IPCA."""
+    assert macro.calcular_juro_real_fisher_aa(13.75, 4.60) == pytest.approx(8.75, abs=0.01)
+
+    est = macro.EstadoMacroPointInTime(
+        ts_consulta=1_760_000_000.0,
+        selic_meta_aa=13.75,
+        ipca_12m_aa=4.60,
+        juro_real_br_aa=macro.calcular_juro_real_fisher_aa(13.75, 4.60),
+        variacao_selic_63d=0.0,
+        ciclo_monetario_br="JURO REAL CONTRACIONISTA",
+        fed_funds_aa=4.24,
+        us10y_aa=4.50,
+        us2y_aa=4.30,
+        curva_us_10y2y=0.20,
+        us_real_yield_10y=1.70,
+        cpi_us_12m_aa=2.70,
+        diff_juros_br_us=9.51,
+        vix_nivel=25.3,
+        vix_zscore_60d=1.2,
+        dxy_ret_20d_z=0.5,
+        regime_liquidez_global="SELETIVO / LIQUIDEZ MODERADA",
+    )
+    linha_1d = macro.formatar_linha_macro_curta(est, "brazil", intervalo="1d", simbolo="PETR4", permitir_rede_intraday=False)
+    assert "Real Fisher +8,75%" in linha_1d
+    assert "Selic 13,75%" in linha_1d
+
+    linha_15m = macro.formatar_linha_macro_curta(est, "brazil", intervalo="15m", simbolo="PETR4", permitir_rede_intraday=False)
+    assert "Selic" not in linha_15m
+    assert "IPCA" not in linha_15m
+    assert "VIX 25,3" in linha_15m
+
+
+def test_anti_dupla_contagem_regime_quando_amostra_inteira_mesmo_ciclo() -> None:
+    """Impede repetir `41x · 43,9%` como se fossem dois filtros independentes quando toda a janela teve o mesmo juro."""
+    ts_base = 1_760_000_000.0
+    velas_15m = _gerar_serie_ohlcv_deterministica(n=160, ts_inicial=ts_base - 60 * 86400.0, passo_s=900)
+    pares_selic_alta = [(ts_base - 300 * 86400.0 + k * 86400.0, 13.75) for k in range(320)]
+    pares_ipca = [(ts_base - 300 * 86400.0 + k * 86400.0, 4.50) for k in range(320)]
+    vazio = macro.SerieTemporalAsOf([])
+    painel = macro.PainelMacro10Anos(
+        selic_diaria=macro.SerieTemporalAsOf(pares_selic_alta),
+        ipca_12m_divulgado=macro.SerieTemporalAsOf(pares_ipca),
+        fed_funds=vazio,
+        us10y=vazio,
+        us2y=vazio,
+        us_real_10y=vazio,
+        us_cpi_12m_divulgado=vazio,
+        vix=vazio,
+        dxy=vazio,
+        bench_ibov=vazio,
+        bench_btc=vazio,
+        bench_sp500=vazio,
+    )
+    ts_analogos = [ts_base - (50 - k) * 86400.0 for k in range(41)]
+    rs_analogos = [1.2 if (k % 2 == 0) else -1.0 for k in range(41)]
+
+    mem_unico_regime = mem10.construir_memoria_causal_10a(
+        velas_fechadas=velas_15m,
+        simbolo="PETR4",
+        screener="brazil",
+        intervalo="15m",
+        painel_macro=painel,
+        ts_analogos=ts_analogos,
+        resultados_r_analogos=rs_analogos,
+        ts_limite_max=ts_base,
+    )
+    assert mem_unico_regime.ocorrencias_mesmo_regime == 41
+    # Como 41/41 (100%) ocorreram no mesmo regime, `linha_resumo_curta` não pode duplicar a contagem!
+    assert "41x" not in mem_unico_regime.linha_resumo_curta
+
+
+def test_ajuste_proventos_e_splits_velas_intradiarias_15m_b3() -> None:
+    """Garante ajuste retroativo de dividendo ex-data nas velas de 15m da B3 sem alterar a cotação atual."""
+    ts_ex = 1_760_000_000.0
+    velas_raw = [
+        (ts_ex - 1800.0, 40.00, 40.40, 39.80, 40.00, 100_000.0),  # Cum-dividendo (R$ 40,00 antes de R$ 2,00 de provento)
+        (ts_ex + 900.0, 38.00, 38.30, 37.90, 38.10, 120_000.0),   # Ex-dividendo (abriu em R$ 38,00 -> 0% de queda real!)
+    ]
+    res0_fake = {"events": {"dividends": {"1": {"amount": 2.00, "date": ts_ex}}}}
+    ajustadas = bot._ajustar_velas_intradiarias_proventos_yahoo(velas_raw, res0_fake, screener="brazil")
+
+    # Barra anterior à data-ex ajustada por (40 - 2)/40 = 0.95 -> fechamento ajustado = R$ 38,00 (elimina gap falso!)
+    assert ajustadas[0][4] == pytest.approx(38.00, abs=1e-4)
+    # Barra atual pós-dividendo permanece 100% intacta em R$ 38,10
+    assert ajustadas[1][4] == pytest.approx(38.10, abs=1e-4)
+
+
+def test_canal_estreito_petr4_15m_decisao_quant_e_ic95() -> None:
+    """Reproduz exatamente o cenário PETR4 (15M) com canal de R$ 0,25 (R$ 41,49–R$ 41,74) e 41 trades."""
+    snap_15m = bot.SnapshotIndicadores(
+        simbolo="PETR4",
+        exchange="BMFBOVESPA",
+        screener="brazil",
+        intervalo="15m",
+        moeda="R$",
+        casas_decimais=2,
+        preco_atual=41.66,
+        abertura=41.55,
+        maxima=41.72,
+        minima=41.50,
+        ema_9=41.63,
+        ema_21=41.61,
+        sma_200=41.40,
+        rsi=51.0,
+        macd_line=0.01,
+        macd_signal=0.01,
+        macd_hist=0.0,
+        volume=800_000.0,
+        atr=0.22,
+        adx=15.0,
+        recomendacao_tv="NEUTRAL",
+        direcao_preliminar="COMPRA",
+        suporte_consolidado_1=41.49,
+        resistencia_consolidada_1=41.74,
+        fib_618=41.49,
+    )
+    plano_15m = bot.calcular_gestao_risco(
+        preco_entrada=41.66,
+        atr=0.22,
+        direcao="COMPRA",
+        multiplicador_atr=1.5,
+        casas_decimais=2,
+        modalidade="DAY TRADE",
+        moeda="R$",
+        suporte_ref=41.49,
+        resistencia_ref=41.74,
+    )
+    snap_15m.quant_10a = bot.ResultadoQuant10Anos(
+        nome_padrao="Consolidação Lateral (Sem Tendência)",
+        anos_analisados=86.0,
+        ocorrencias_similares=41,
+        win_rate_pct=43.9,
+        margem_erro_wr_95_pct=15.2,
+        esperanca_matematica_r=-0.10,
+        estrategia_teoria_jogos="⚪ FICAR DE FORA (Canal Estreito · Sem Amplitude)",
+        unidade_tempo_backtest="dias",
+        linha_macro_atual="Brent US$ 73,40 (-0,8%) · Dólar R$ 5,98 (+0,4%) · ADR PBR -0,6% · VIX 25,3 (SELETIVO)",
+        linha_memoria_10a="",
+    )
+    aud = bot.AuditoriaIA(False, 50, "CONSOLIDACAO", "Lateral.", "Proteger capital.")
+    html_card = bot.formatar_resposta_analise_chat_html(snap_15m, plano_15m, aud, "LATERAL")
+
+    assert "Teoria dos Jogos" not in html_card
+    assert "Decisão Quant:" in html_card
+    assert "Fluxo Intraday:" in html_card
+    assert "(±15%)" in html_card
+    assert "canal estreito" in html_card
+    assert "rompimento fora da congestão" in html_card
+
+
+

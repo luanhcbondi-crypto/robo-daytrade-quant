@@ -21,7 +21,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
-from macro_engine import PainelMacro10Anos, obter_estado_macro_asof
+from macro_engine import PainelMacro10Anos, calcular_juro_real_fisher_aa, obter_estado_macro_asof
 
 EVENTOS_MACRO_PATH = Path(__file__).resolve().parent / "data" / "eventos_macro_10a.json"
 
@@ -157,7 +157,7 @@ def classificar_regime_monetario_asof(
         if math.isnan(selic):
             return "JURO_NEUTRO"
         var_s = 0.0 if math.isnan(selic_90) else (selic - selic_90)
-        real_br = (selic - ipca) if not math.isnan(ipca) else (selic - 4.5)
+        real_br = calcular_juro_real_fisher_aa(selic, ipca if not math.isnan(ipca) else 4.5)
         if var_s >= 0.25 or real_br >= 6.0 or selic >= 11.5:
             return "JURO_RESTRITIVO"
         if var_s <= -0.25 or real_br <= 3.0 or selic <= 7.0:
@@ -424,7 +424,11 @@ def construir_memoria_causal_10a(
     )
 
     partes_linha: List[str] = []
-    if n_reg >= 3:
+    total_analogos = len(resultados_r_analogos)
+    # Anti-dupla contagem: só exibe estatística condicional do regime quando a amostra total atravessou
+    # múltiplos ciclos monetários (`n_reg` é um subconjunto estrito < 92% do total de ocorrências).
+    tem_contraste_de_regimes = (n_reg >= 5) and (total_analogos >= 8) and (n_reg < int(total_analogos * 0.92))
+    if tem_contraste_de_regimes:
         partes_linha.append(
             f"{_rotulo_regime_curto(reg_atual)}: {n_reg}x (Acerto {wr_reg:.1f}% · EV {ev_reg:+.2f}R)".replace(".", ",")
         )

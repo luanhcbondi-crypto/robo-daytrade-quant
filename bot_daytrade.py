@@ -517,6 +517,10 @@ class ResultadoQuant10Anos:
     modelo_xgb_id: str = ""
     custo_operacional_r: float = 0.06
     unidade_tempo_backtest: str = "anos"
+    margem_erro_wr_95_pct: float = 0.0
+    erro_padrao_ev_r: float = 0.0
+    t_stat_ev: float = 0.0
+    ev_conservador_r: float = 0.0
     regime_monetario_atual: str = "JURO_NEUTRO"
     ocorrencias_mesmo_regime: int = 0
     wr_mesmo_regime_pct: float = 0.0
@@ -702,6 +706,69 @@ def _casas_decimais_dinamicas(preco: float, casas_padrao: int) -> int:
     return casas_padrao
 
 
+def _ajustar_velas_intradiarias_proventos_yahoo(
+    velas_brutas: List[Tuple[float, float, float, float, float, float]],
+    res0_yahoo: Dict[str, Any],
+    screener: str,
+) -> List[Tuple[float, float, float, float, float, float]]:
+    """Ajusta retroativamente velas intradiárias (5m/15m/30m/1h) da B3 por dividendos/JCP e splits
+    reportados em `events` pelo Yahoo Finance, mantendo o preço atual 100% intacto (`fator = 1.0` hoje).
+    """
+    if (screener or "").lower() != "brazil" or len(velas_brutas) < 2:
+        return velas_brutas
+
+    eventos = (res0_yahoo or {}).get("events") or {}
+    divs = eventos.get("dividends") or {}
+    splits = eventos.get("splits") or {}
+    if not divs and not splits:
+        return velas_brutas
+
+    ajustadas = list(velas_brutas)
+    ts_min = ajustadas[0][0]
+    ts_max = ajustadas[-1][0]
+
+    # 1. Desdobramentos / Grupamentos (splits) dentro da janela intradiária
+    if isinstance(splits, dict):
+        for sp in sorted(splits.values(), key=lambda x: float((x or {}).get("date") or 0.0)):
+            if not isinstance(sp, dict):
+                continue
+            ts_sp = float(sp.get("date") or 0.0)
+            num = float(sp.get("numerator") or 0.0)
+            den = float(sp.get("denominator") or 0.0)
+            if ts_min < ts_sp <= ts_max and num > 0.0 and den > 0.0:
+                fator_sp = den / num
+                if 0.02 <= fator_sp <= 50.0 and abs(fator_sp - 1.0) > 1e-6:
+                    ajustadas = [
+                        (t, o * fator_sp, h * fator_sp, l * fator_sp, c * fator_sp, v) if t < ts_sp else (t, o, h, l, c, v)
+                        for (t, o, h, l, c, v) in ajustadas
+                    ]
+
+    # 2. Dividendos e JCP (fator proporcional `(C_cum - provento) / C_cum` nas barras anteriores à data-ex)
+    if isinstance(divs, dict):
+        for dv in sorted(divs.values(), key=lambda x: float((x or {}).get("date") or 0.0)):
+            if not isinstance(dv, dict):
+                continue
+            ts_div = float(dv.get("date") or 0.0)
+            val_div = float(dv.get("amount") or 0.0)
+            if not (ts_min < ts_div <= ts_max and val_div > 0.0):
+                continue
+            anteriores = [v[4] for v in ajustadas if v[0] < ts_div and v[4] > 0]
+            if not anteriores:
+                continue
+            c_cum = anteriores[-1]
+            if c_cum > val_div * 1.25:
+                fator_div = (c_cum - val_div) / c_cum
+                if 0.50 <= fator_div < 1.0:
+                    ajustadas = [
+                        (t, o * fator_div, h * fator_div, l * fator_div, c * fator_div, v)
+                        if t < ts_div
+                        else (t, o, h, l, c, v)
+                        for (t, o, h, l, c, v) in ajustadas
+                    ]
+
+    return ajustadas
+
+
 def _agregar_velas_bloco(
     velas: List[Tuple[float, float, float, float, float, float]],
     fator: int,
@@ -872,7 +939,7 @@ def obter_velas_reais_mercado(
                 try:
                     resp_yf = _http_get(
                         f"https://{host_yf}/v8/finance/chart/{sym_try}",
-                        params={"interval": yf_int, "range": yf_rng, "includePrePost": "false"},
+                        params={"interval": yf_int, "range": yf_rng, "includePrePost": "false", "events": "div,split"},
                         headers=_HEADERS_NAVEGADOR,
                         timeout=8,
                     )
@@ -900,6 +967,7 @@ def obter_velas_reais_mercado(
                         v = _num(vols[i] if i < len(vols) else 0.0)
                         brutas.append((ts_i, o, h, l, c, max(v, 0.0)))
 
+                    brutas = _ajustar_velas_intradiarias_proventos_yahoo(brutas, res0, ativo.screener)
                     meta_yf = res0.get("meta") or {}
                     preco_live_yf = _num(meta_yf.get("regularMarketPrice"))
                     if brutas and preco_live_yf > 0:
@@ -1295,7 +1363,7 @@ def obter_historico_backtest_timeframe(
             try:
                 resp_yf = _http_get(
                     f"https://{host_yf}/v8/finance/chart/{yf_sym}",
-                    params={"interval": yf_int, "range": yf_rng, "includePrePost": "false"},
+                    params={"interval": yf_int, "range": yf_rng, "includePrePost": "false", "events": "div,split"},
                     headers=_HEADERS_NAVEGADOR,
                     timeout=9,
                 )
@@ -1319,6 +1387,7 @@ def obter_historico_backtest_timeframe(
                     o, h, l = _num(opens[i], c), _num(highs[i], c), _num(lows[i], c)
                     v = _num(vols[i] if i < len(vols) else 0.0)
                     brutas.append((ts_i, o, max(h, o, c), min(l, o, c), c, max(v, 0.0)))
+                brutas = _ajustar_velas_intradiarias_proventos_yahoo(brutas, res0, ativo.screener)
                 proc = _agregar_velas_bloco(brutas, fator_agg, screener=ativo.screener) if fator_agg > 1 else brutas
                 if len(proc) >= 60:
                     velas = proc
@@ -2510,6 +2579,23 @@ def _classificar_nome_padrao_10a(snap: SnapshotIndicadores, direcao: str) -> str
     return "Tendência de Baixa Confirmada"
 
 
+def _canal_sr_estreito_demais(snap: SnapshotIndicadores) -> Tuple[bool, float, float]:
+    """Detecta caixote/canal S/R comprimido sem amplitude líquida para posicionar stop fora do ruído e pagar custos."""
+    sup1 = snap.suporte_consolidado_1
+    res1 = snap.resistencia_consolidada_1
+    p_atual = snap.preco_atual
+    if sup1 <= 0.0 or res1 <= sup1 or p_atual <= 0.0:
+        return False, 0.0, 0.0
+
+    largura = res1 - sup1
+    pct_canal = (largura / p_atual) * 100.0
+    eh_intra = (snap.intervalo or "1d").strip().lower() in ("5m", "15m", "30m", "1h")
+    min_atr_canal = 1.65 * max(snap.atr, 1e-9)
+    min_pct_canal = 0.90 if eh_intra else 2.10
+    estreito = (largura < min_atr_canal) or (pct_canal < min_pct_canal)
+    return estreito, largura, round(pct_canal, 2)
+
+
 def _custo_operacional_por_ativo_r(ativo: AtivoMonitorado, direcao: str, intervalo: str) -> float:
     tf = (intervalo or "1d").lower()
     fator_tf = 1.35 if tf in ("5m", "15m", "30m") else 1.0
@@ -2737,16 +2823,38 @@ def analisar_padrao_10_anos(
     wr_pct = round(p_win * 100.0, 1)
     wr_min_empate = round((avg_loss_r / max(avg_win_r + avg_loss_r, 1e-9)) * 100.0, 1)
 
+    # Rigor Estatístico (Penalidade de Incerteza Amostral / Erro Padrão SE e t-stat):
+    # Impede cravar confiança ou alocar lote cheio em amostras pequenas de alta variância.
+    n_eff = float(ocorrencias) + (22.0 if pred_xgb.disponivel else 0.0)
+    if n_eff > 0.0:
+        margem_wr_95 = round(1.96 * math.sqrt(max(p_win * (1.0 - p_win), 0.01) / max(n_eff, 1.0)) * 100.0, 1)
+        if ocorrencias >= 5:
+            mu_emp = sum(resultados_r) / float(ocorrencias)
+            var_emp = sum((r - mu_emp) ** 2 for r in resultados_r) / float(max(ocorrencias - 1, 1))
+            sd_r = max(0.35, math.sqrt(var_emp))
+        else:
+            sd_r = max(0.35, math.sqrt(max(p_win * (1.0 - p_win), 0.04)) * (avg_win_r + avg_loss_r))
+        se_ev = round(sd_r / math.sqrt(max(n_eff, 1.0)), 3)
+        t_stat = round(ev_r / max(se_ev, 0.01), 2)
+        ev_conservador = round(ev_r - se_ev, 2)
+    else:
+        margem_wr_95 = 0.0
+        se_ev = 0.0
+        t_stat = 0.0
+        ev_conservador = 0.0
+
     # Utilidade empírica real da ordem limite no pullback (ponderada pela taxa real de execução)
     if len(resultados_pb_r) >= 6 and tentativas_pb > 0:
         taxa_fill = min(1.0, len(resultados_pb_r) / float(tentativas_pb))
         ev_pb_condicional = sum(resultados_pb_r) / float(len(resultados_pb_r))
         if pred_xgb.disponivel:
-            # Ajusta pelo desvio da probabilidade atual do XGBoost frente à média base
             ev_pb_condicional += (pred_xgb.prob_vitoria_calibrada - p_emp) * (avg_win_r + avg_loss_r) * 0.5
         u_pullback = round(taxa_fill * ev_pb_condicional, 2)
     else:
         u_pullback = round(ev_r * 0.85, 2)
+
+    canal_estreito, _, _ = _canal_sr_estreito_demais(snap)
+    congestao_estreita_sem_tendencia = canal_estreito and (0.0 < snap.adx < 20.0)
 
     esticado_ou_lateral = (
         (0 < snap.adx < 18.0)
@@ -2758,21 +2866,34 @@ def analisar_padrao_10_anos(
     u_entrar = round(ev_r - penalidade_s1, 2)
 
     amostra_insuficiente = (ocorrencias < min_amostras_validas) and (not pred_xgb.disponivel)
+    sem_significancia = (ev_r > 0.05) and (t_stat < 0.55) and (n_eff < 60.0)
     vetado_xgb = pred_xgb.disponivel and pred_xgb.prob_vitoria_calibrada < 0.45
 
     if (
         amostra_insuficiente
+        or congestao_estreita_sem_tendencia
         or vetado_xgb
         or rr_real < 1.20
         or (ev_r <= 0.05 and u_pullback <= 0.06)
+        or sem_significancia
         or (0 < snap.adx < 16.5 and ev_r < 0.16)
     ):
-        motivo_fora = "Amostra Insuficiente" if amostra_insuficiente else "EV ≤ 0 · Proteger Banca"
+        if amostra_insuficiente:
+            motivo_fora = "Amostra Insuficiente"
+        elif congestao_estreita_sem_tendencia:
+            motivo_fora = "Canal Estreito · Sem Amplitude"
+        elif sem_significancia:
+            motivo_fora = f"Sem Significância Estatística (±{margem_wr_95:.0f}%)"
+        else:
+            motivo_fora = "EV ≤ 0 · Proteger Banca"
         estrategia_gt = f"⚪ FICAR DE FORA ({motivo_fora})"
         tem_vantagem = False
     elif (
         u_entrar >= u_pullback
         and ev_r >= 0.15
+        and ev_conservador > 0.0
+        and t_stat >= 1.0
+        and n_eff >= 25.0
         and rr_real >= 1.35
         and not esticado_ou_lateral
         and (not pred_xgb.disponivel or pred_xgb.prob_vitoria_calibrada >= 0.51)
@@ -2783,7 +2904,7 @@ def analisar_padrao_10_anos(
             else "🔴 VENDA AGORA (Estratégia Dominante)"
         )
         tem_vantagem = True
-    elif u_pullback >= 0.07 or ev_r >= 0.08:
+    elif (u_pullback >= 0.07 or ev_r >= 0.08) and t_stat >= 0.55:
         estrategia_gt = "🟡 ORDEM NO PULLBACK (Defesa Anti-Violinada)"
         tem_vantagem = True
         ev_r = max(ev_r, u_pullback)
@@ -2793,7 +2914,8 @@ def analisar_padrao_10_anos(
 
     b_payoff = max(avg_win_r / max(avg_loss_r, 0.2), 0.4)
     f_kelly_full = max(0.0, (p_win * b_payoff - (1.0 - p_win)) / b_payoff) if (tem_vantagem and ev_r > 0.05) else 0.0
-    kelly_seguro = round(min(3.0, 0.25 * f_kelly_full * 100.0), 2) if tem_vantagem else 0.0
+    fator_conf_kelly = min(1.0, max(0.30, t_stat / 1.60)) if t_stat > 0 else 0.5
+    kelly_seguro = round(min(3.0, 0.25 * f_kelly_full * fator_conf_kelly * 100.0), 2) if tem_vantagem else 0.0
 
     # Contexto Macroeconômico Point-in-Time + Memória Histórica Causal de 10 Anos (Zero Leakage)
     linha_macro = ""
@@ -2812,7 +2934,14 @@ def analisar_padrao_10_anos(
             ts_ref_macro = float(velas_fechadas[-1][0])
 
         est_macro = obter_estado_macro_asof(painel_macro, ts_consulta=ts_ref_macro)
-        linha_macro = formatar_linha_macro_curta(est_macro, ativo.screener)
+        permitir_drivers_live = (dt.datetime.now(dt.timezone.utc).timestamp() - ts_ref_macro) < (5.0 * 86400.0)
+        linha_macro = formatar_linha_macro_curta(
+            est_macro,
+            ativo.screener,
+            intervalo=tf_analise,
+            simbolo=ativo.simbolo,
+            permitir_rede_intraday=permitir_drivers_live,
+        )
         ctx_macro_dict = estado_macro_para_dict(est_macro)
 
         if est_macro.alerta_risco_evento:
@@ -2860,6 +2989,10 @@ def analisar_padrao_10_anos(
         modelo_xgb_id=pred_xgb.modelo_id,
         custo_operacional_r=custo_r,
         unidade_tempo_backtest=unidade_tempo,
+        margem_erro_wr_95_pct=margem_wr_95,
+        erro_padrao_ev_r=se_ev,
+        t_stat_ev=t_stat,
+        ev_conservador_r=ev_conservador,
         regime_monetario_atual=reg_atual,
         ocorrencias_mesmo_regime=n_mesmo_reg,
         wr_mesmo_regime_pct=wr_mesmo_reg,
@@ -3589,12 +3722,20 @@ def formatar_painel_recomendacoes_html(
     else:
         entrada_txt = f"Pullback Vendedor em <b>{_fmt_preco(plano1.entrada, m, c)}</b> (Res: <b>{_fmt_preco(snap1.resistencia_consolidada_1, m, c)}</b>)"
 
-    bloco_macro1 = f"\n🌐 <b>Macro:</b> {html.escape(q1.linha_macro_atual)}" if q1.linha_macro_atual else ""
+    eh_intra1 = (snap1.intervalo or "1d").strip().lower() in ("5m", "15m", "30m", "1h")
+    rotulo_macro1 = "Fluxo Intraday" if eh_intra1 else "Macro"
+    bloco_macro1 = f"\n🌐 <b>{rotulo_macro1}:</b> {html.escape(q1.linha_macro_atual)}" if q1.linha_macro_atual else ""
+    ic_txt1 = (
+        f" <i>(±{q1.margem_erro_wr_95_pct:.0f}%)</i>"
+        if (0 < q1.ocorrencias_similares < 120 and q1.margem_erro_wr_95_pct > 0)
+        else ""
+    )
+    decisao_limpa1 = html.escape(q1.estrategia_teoria_jogos.replace("Estratégia Dominante", "Vantagem Estatística"))
     bloco = (
         f"🏆 <b>Melhor Padrão · {html.escape(plano1.modalidade)} ({op_tag})</b>\n"
         f"📊 <b>{html.escape(snap1.simbolo)} ({html.escape(snap1.intervalo.upper())})</b> — <b>{_fmt_preco(snap1.preco_atual, m, c)}</b> ({snap1.variacao_pct:+.2f}%)\n"
-        f"♟️ <b>Teoria dos Jogos:</b> {html.escape(q1.estrategia_teoria_jogos)}{bloco_macro1}\n\n"
-        f"🧬 <b>Padrão ({q1.anos_analisados:.1f}{unid_curta}):</b> {html.escape(q1.nome_padrao)} ({q1.ocorrencias_similares}x · Acerto <b>{wr_str}</b>)\n"
+        f"🎯 <b>Decisão Quant:</b> {decisao_limpa1}{bloco_macro1}\n\n"
+        f"🧬 <b>Padrão ({q1.anos_analisados:.1f}{unid_curta}):</b> {html.escape(q1.nome_padrao)} ({q1.ocorrencias_similares}x · Acerto <b>{wr_str}</b>{ic_txt1})\n"
         f"📈 <b>Esperança Mat.:</b> <b>{ev_str}/trade</b> · <b>Risco/Retorno:</b> <b>{rr_str}</b>{kelly_txt}\n\n"
         f"🎯 <b>Entrada:</b> {entrada_txt}\n"
         f"🛑 <b>Stop:</b> <b>{_fmt_preco(plano1.stop_loss, m, c)}</b> <i>(-{plano1.risco_percentual:.1f}%)</i> · 🚀 <b>Alvos:</b> <b>{alvo_1_str}</b> / <b>{alvo_2_str}</b>"
@@ -3640,23 +3781,42 @@ def formatar_resposta_analise_chat_html(
     op_label = "COMPRA" if eh_compra else "VENDA/SHORT"
     periodo_lbl = f"{q.anos_analisados:.0f} dias" if q.unidade_tempo_backtest == "dias" else f"{q.anos_analisados:.1f} anos"
 
+    eh_intra_card = (snap.intervalo or "1d").strip().lower() in ("5m", "15m", "30m", "1h")
+    rotulo_macro_card = "Fluxo Intraday" if eh_intra_card else "Macro"
     linhas_macro_mem = ""
     if q.linha_macro_atual:
-        linhas_macro_mem += f"🌐 <b>Macro:</b> {html.escape(q.linha_macro_atual)}\n"
+        linhas_macro_mem += f"🌐 <b>{rotulo_macro_card}:</b> {html.escape(q.linha_macro_atual)}\n"
     if q.linha_memoria_10a:
         rotulo_mem = "Regime" if q.unidade_tempo_backtest == "dias" else "Memória 10a"
         linhas_macro_mem += f"🕰️ <b>{rotulo_mem}:</b> {html.escape(q.linha_memoria_10a)}\n"
 
+    ic_txt = (
+        f" <i>(±{q.margem_erro_wr_95_pct:.0f}%)</i>"
+        if (0 < q.ocorrencias_similares < 120 and q.margem_erro_wr_95_pct > 0)
+        else ""
+    )
+    decisao_limpa = html.escape(q.estrategia_teoria_jogos.replace("Estratégia Dominante", "Vantagem Estatística"))
+
     if "FICAR DE FORA" in q.estrategia_teoria_jogos:
-        zona_espera = f"Suporte <b>{sup_1}</b>" if eh_compra else f"Resistência <b>{res_1}</b>"
+        estreito_sr, _, pct_sr = _canal_sr_estreito_demais(snap)
+        if estreito_sr:
+            pct_sr_str = f"{pct_sr:.2f}%".replace(".", ",")
+            instrucao_espera = (
+                f"Sem entrada operacional agora — canal estreito (<b>{sup_1}</b> a <b>{res_1}</b>, {pct_sr_str}) "
+                f"sem amplitude líquida p/ stop e custos; aguardar rompimento fora da congestão."
+            )
+        else:
+            zona_espera = f"Suporte <b>{sup_1}</b>" if eh_compra else f"Resistência <b>{res_1}</b>"
+            instrucao_espera = f"Sem entrada operacional agora — aguardar gatilho com vantagem estatística em {zona_espera}."
+
         return (
             f"📊 <b>{html.escape(snap.simbolo)} ({html.escape(snap.intervalo.upper())})</b> — <b>{_fmt_preco(snap.preco_atual, m, c)}</b>{extra_wdo} ({snap.variacao_pct:+.2f}%)\n"
-            f"♟️ <b>Teoria dos Jogos:</b> {html.escape(q.estrategia_teoria_jogos)}\n\n"
-            f"🧬 <b>Padrão ({periodo_lbl}):</b> {html.escape(q.nome_padrao)} ({q.ocorrencias_similares}x · Acerto <b>{wr_str}</b>)\n"
+            f"🎯 <b>Decisão Quant:</b> {decisao_limpa}\n\n"
+            f"🧬 <b>Padrão ({periodo_lbl}):</b> {html.escape(q.nome_padrao)} ({q.ocorrencias_similares}x · Acerto <b>{wr_str}</b>{ic_txt})\n"
             f"📈 <b>Esperança Matemática:</b> <b>{ev_str}/trade</b> (líquida de custos)\n"
             f"{linhas_macro_mem}"
             f"⚖️ <b>Estrutura S/R:</b> Sup <b>{sup_1}</b> · Fib 61.8% <b>{f618}</b> · Res <b>{res_1}</b>\n\n"
-            f"🛡️ <b>Decisão:</b> Sem entrada operacional agora — aguardar gatilho com vantagem estatística em {zona_espera}."
+            f"🛡️ <b>Decisão:</b> {instrucao_espera}"
         )
 
     if "Estratégia Dominante" in q.estrategia_teoria_jogos:
@@ -3668,8 +3828,8 @@ def formatar_resposta_analise_chat_html(
 
     return (
         f"📊 <b>{html.escape(snap.simbolo)} ({html.escape(snap.intervalo.upper())})</b> — <b>{_fmt_preco(snap.preco_atual, m, c)}</b>{extra_wdo} ({snap.variacao_pct:+.2f}%)\n"
-        f"♟️ <b>Teoria dos Jogos:</b> {html.escape(q.estrategia_teoria_jogos)}\n\n"
-        f"🧬 <b>Padrão ({periodo_lbl}):</b> {html.escape(q.nome_padrao)} ({q.ocorrencias_similares}x · Acerto <b>{wr_str}</b>)\n"
+        f"🎯 <b>Decisão Quant:</b> {decisao_limpa}\n\n"
+        f"🧬 <b>Padrão ({periodo_lbl}):</b> {html.escape(q.nome_padrao)} ({q.ocorrencias_similares}x · Acerto <b>{wr_str}</b>{ic_txt})\n"
         f"📈 <b>Esperança Matemática:</b> <b>{ev_str}/trade</b>\n"
         f"⚖️ <b>Risco/Retorno:</b> <b>{rr_str}</b>{kelly_txt}\n"
         f"{linhas_macro_mem}\n"
@@ -4707,12 +4867,12 @@ def _resumir_ativo_para_conversa(
 
     if q is not None:
         resumo += (
-            f" | Backtest 10 Anos: Padrão '{q.nome_padrao}' ({q.ocorrencias_similares}x · Acerto {q.win_rate_pct:.1f}% · "
-            f"EV Líquido {q.esperanca_matematica_r:+.2f}R/trade · Kelly Seguro {q.kelly_seguro_pct:.1f}%)"
+            f" | Backtest Histórico: Padrão '{q.nome_padrao}' ({q.ocorrencias_similares}x · Acerto {q.win_rate_pct:.1f}% ±{q.margem_erro_wr_95_pct:.1f}% · "
+            f"EV Líquido {q.esperanca_matematica_r:+.2f}R/trade · t-stat {q.t_stat_ev:.2f} · Kelly Seguro {q.kelly_seguro_pct:.1f}%)"
         )
         if q.linha_macro_atual:
             resumo += f" | Cenário Macro Atual: {q.linha_macro_atual}"
-        if q.ocorrencias_mesmo_regime > 0:
+        if q.ocorrencias_mesmo_regime >= 5 and q.ocorrencias_mesmo_regime < int(q.ocorrencias_similares * 0.92):
             resumo += (
                 f" | Histórico no Mesmo Regime de Juros ({q.regime_monetario_atual}): "
                 f"{q.ocorrencias_mesmo_regime}x com Acerto {q.wr_mesmo_regime_pct:.1f}% e EV {q.ev_mesmo_regime_r:+.2f}R"
