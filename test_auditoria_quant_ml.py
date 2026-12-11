@@ -855,4 +855,121 @@ def test_canal_estreito_petr4_15m_decisao_quant_e_ic95() -> None:
     assert "rompimento fora da congestão" in html_card
 
 
+def test_extrator_periodo_historico_datas_meses_anos_e_crises() -> None:
+    """Valida interpretação de datas pontuais, mês/ano, anos, janelas relativas e crises históricas."""
+    agora_ref = dt.datetime(2026, 12, 11, 14, 0, tzinfo=dt.timezone.utc)
+
+    p_dia = mem10.extrair_periodo_historico_da_pergunta("Quanto estava o dólar em 18/03/2020?", agora_utc=agora_ref)
+    assert p_dia is not None and p_dia.eh_data_pontual is True and p_dia.rotulo_periodo == "18/03/2020"
+
+    p_mes = mem10.extrair_periodo_historico_da_pergunta("@bot quanto caiu a PETR4 em março de 2020?", agora_utc=agora_ref)
+    assert p_mes is not None and p_mes.rotulo_periodo == "03/2020"
+
+    p_ano = mem10.extrair_periodo_historico_da_pergunta("Quanto estava a Selic em 2021?", agora_utc=agora_ref)
+    assert p_ano is not None and p_ano.rotulo_periodo == "Ano de 2021"
+
+    p_crise = mem10.extrair_periodo_historico_da_pergunta("O que aconteceu com o BTC na quebra da FTX?", agora_utc=agora_ref)
+    assert p_crise is not None and "FTX" in p_crise.rotulo_periodo
+
+    p_rec = mem10.extrair_periodo_historico_da_pergunta("Qual foi a máxima histórica e maiores quedas da VALE3?", agora_utc=agora_ref)
+    assert p_rec is not None and p_rec.eh_panorama_10a is True
+
+    # Pergunta do presente NÃO deve acionar busca de passado
+    p_hoje = mem10.extrair_periodo_historico_da_pergunta("@bot por que o dólar está caindo hoje?", agora_utc=agora_ref)
+    assert p_hoje is None
+
+
+def test_consulta_historica_10a_preco_tela_vs_dividendos_e_macro() -> None:
+    """Prova distinção entre preço nominal de tela da época e retorno total ajustado por dividendos + macro."""
+    ts_mar_ini = dt.datetime(2020, 3, 2, 18, 0, tzinfo=dt.timezone.utc).timestamp()
+    ts_mar_meio = dt.datetime(2020, 3, 18, 18, 0, tzinfo=dt.timezone.utc).timestamp()
+    ts_mar_fim = dt.datetime(2020, 3, 30, 18, 0, tzinfo=dt.timezone.utc).timestamp()
+    ts_hoje = dt.datetime(2026, 12, 10, 18, 0, tzinfo=dt.timezone.utc).timestamp()
+
+    # Preços nominais de tela em mar/2020 (R$ 25 -> mínima R$ 11,30 -> fechamento R$ 14,00) vs hoje R$ 41,40
+    velas_nom = [
+        (ts_mar_ini, 25.00, 25.50, 24.20, 25.00, 50_000_000.0),
+        (ts_mar_meio, 12.50, 13.00, 11.30, 11.50, 95_000_000.0),
+        (ts_mar_fim, 13.50, 14.30, 13.10, 14.00, 60_000_000.0),
+        (ts_hoje, 41.10, 41.70, 40.90, 41.40, 35_000_000.0),
+    ]
+    # Série ajustada por proventos (fator 0.35 em 2020 devido aos dividendos pagos entre 2021 e 2026)
+    velas_adj = [
+        (ts_mar_ini, 8.75, 8.925, 8.47, 8.75, 50_000_000.0),
+        (ts_mar_meio, 4.375, 4.55, 3.955, 4.025, 95_000_000.0),
+        (ts_mar_fim, 4.725, 5.005, 4.585, 4.90, 60_000_000.0),
+        (ts_hoje, 41.10, 41.70, 40.90, 41.40, 35_000_000.0),
+    ]
+    vazio = macro.SerieTemporalAsOf([])
+    painel = macro.PainelMacro10Anos(
+        selic_diaria=macro.SerieTemporalAsOf([(ts_mar_ini - 86400, 4.25), (ts_mar_fim, 3.75)]),
+        ipca_12m_divulgado=macro.SerieTemporalAsOf([(ts_mar_ini - 86400, 4.01)]),
+        fed_funds=macro.SerieTemporalAsOf([(ts_mar_ini - 86400, 1.58), (ts_mar_fim, 0.08)]),
+        us10y=macro.SerieTemporalAsOf([(ts_mar_fim, 0.70)]),
+        us2y=macro.SerieTemporalAsOf([(ts_mar_fim, 0.25)]),
+        us_real_10y=vazio,
+        us_cpi_12m_divulgado=macro.SerieTemporalAsOf([(ts_mar_ini - 86400, 2.30)]),
+        vix=macro.SerieTemporalAsOf([(ts_mar_ini, 33.4), (ts_mar_meio, 82.7), (ts_mar_fim, 53.5)]),
+        dxy=vazio,
+        bench_ibov=vazio,
+        bench_btc=vazio,
+        bench_sp500=vazio,
+    )
+
+    periodo_mes = mem10.extrair_periodo_historico_da_pergunta("PETR4 em março de 2020")
+    assert periodo_mes is not None
+    res_mes = mem10.consultar_dados_historicos_10a(
+        periodo=periodo_mes,
+        painel_macro=painel,
+        simbolo="PETR4",
+        screener="brazil",
+        moeda="R$",
+        casas_decimais=2,
+        velas_nominais_10a=velas_nom,
+        velas_ajustadas_10a=velas_adj,
+        preco_atual_hoje=41.40,
+    )
+    assert res_mes.encontrou_dados is True
+    assert "R$ 11,30" in res_mes.card_html_deterministico  # Mínima nominal de tela preservada!
+    assert "R$ 14,00" in res_mes.card_html_deterministico  # Fechamento nominal de tela preservado!
+    assert "COVID-19" in res_mes.card_html_deterministico
+    assert "pico 82,7" in res_mes.card_html_deterministico
+
+    # Consulta pontual em 18/03/2020 deve mostrar tanto preço nominal quanto retorno total c/ dividendos até hoje
+    periodo_dia = mem10.extrair_periodo_historico_da_pergunta("Quanto custava PETR4 em 18/03/2020?")
+    assert periodo_dia is not None
+    res_dia = mem10.consultar_dados_historicos_10a(
+        periodo=periodo_dia,
+        painel_macro=painel,
+        simbolo="PETR4",
+        screener="brazil",
+        moeda="R$",
+        casas_decimais=2,
+        velas_nominais_10a=velas_nom,
+        velas_ajustadas_10a=velas_adj,
+        preco_atual_hoje=41.40,
+    )
+    assert "R$ 11,50" in res_dia.card_html_deterministico
+    assert "Total c/ dividendos" in res_dia.card_html_deterministico
+
+
+def test_roteamento_hibrido_arroba_causal_e_panorama_macro() -> None:
+    """Garante que @menção causal ativa explicação/drivers, enquanto `/analise PETR4` puro não é confundido."""
+    assert bot.REGEX_PERGUNTA_CAUSAL_OU_MACRO.search("@OsMagnatasdaB3bot por que o dólar está caindo hoje?") is not None
+    assert bot.REGEX_PERGUNTA_CAUSAL_OU_MACRO.search("@OsMagnatasdaB3bot o que explica a queda da Petrobras") is not None
+    assert bot.REGEX_PERGUNTA_CAUSAL_OU_MACRO.search("/analise PETR4 15m") is None
+    assert bot.REGEX_PERGUNTA_CAUSAL_OU_MACRO.search("/sugestao") is None
+
+    ativo_dolar = bot.identificar_ativo_na_pergunta(
+        "@OsMagnatasdaB3bot por que o dólar está caindo hoje?",
+        bot_username="OsMagnatasdaB3bot",
+    )
+    assert ativo_dolar is not None and ativo_dolar.simbolo == "USDBRL"
+
+    ctx_m, card_m = bot.montar_panorama_macro_mercado_ao_vivo(permitir_rede=False)
+    assert "Selic" in card_m or "Fluxo de Mercado" in card_m
+    assert ctx_m != ""
+
+
+
 

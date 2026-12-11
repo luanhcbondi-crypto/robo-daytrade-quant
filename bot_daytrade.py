@@ -54,12 +54,18 @@ except Exception:
 
 from macro_engine import (
     PainelMacro10Anos,
+    _MAPA_ADR_B3,
+    _obter_cotacao_driver_rapida,
     carregar_painel_macro_10_anos,
     estado_macro_para_dict,
     formatar_linha_macro_curta,
     obter_estado_macro_asof,
 )
-from memoria_historica_10a import construir_memoria_causal_10a
+from memoria_historica_10a import (
+    construir_memoria_causal_10a,
+    consultar_dados_historicos_10a,
+    extrair_periodo_historico_da_pergunta,
+)
 from quant_xgboost import (
     MIN_WARMUP_BARS,
     PredicaoXGBoostReal,
@@ -125,13 +131,13 @@ VARREDURA_AUTOMATICA_ATIVA = (os.environ.get("AUTO_SCAN_ENABLED") or "false").st
     "sim",
     "yes",
 )
-# Por padrão NÃO gasta tokens de IA no chat (100% matemática local: 10 anos + Esperança Matemática + Teoria dos Jogos)
-USAR_GEMINI_NO_CHAT = (os.environ.get("USE_GEMINI_CHAT") or "false").strip().lower() in (
-    "1",
-    "true",
-    "sim",
-    "yes",
-)
+# Modo Híbrido Inteligente ("hybrid" por padrão):
+# - Comandos puros (/analise TICKER e /sugestao): 0 tokens gastos (card quantitativo determinístico + gráfico PNG).
+# - Perguntas explicativas ("por que caiu?", "o que explica?") ou consultas a dados passados com @menção/Reply:
+#   ativa explicação contextualizada com dados reais + fallback determinístico se a API Gemini estiver indisponível.
+_MODO_GEMINI_ENV = (os.environ.get("USE_GEMINI_CHAT") or "hybrid").strip().lower()
+USAR_GEMINI_NO_CHAT = _MODO_GEMINI_ENV in ("1", "true", "sim", "yes")
+USAR_GEMINI_HIBRIDO_PERGUNTAS = _MODO_GEMINI_ENV not in ("0", "false", "nao", "não", "no", "off")
 
 TZ_BRT = dt.timezone(dt.timedelta(hours=-3))
 
@@ -408,6 +414,7 @@ ALIASES_ATIVOS_CHAT: Dict[str, AtivoMonitorado] = {
     "santander": AtivoMonitorado("SANB11", "BMFBOVESPA", "brazil", "R$", 2, True),
     "b3": AtivoMonitorado("B3SA3", "BMFBOVESPA", "brazil", "R$", 2, True),
     "ibovespa": AtivoMonitorado("IBOV", "BMFBOVESPA", "brazil", "pts", 0, False),
+    "bovespa": AtivoMonitorado("IBOV", "BMFBOVESPA", "brazil", "pts", 0, False),
     "ibov": AtivoMonitorado("IBOV", "BMFBOVESPA", "brazil", "pts", 0, False),
     "mini indice": AtivoMonitorado("IBOV", "BMFBOVESPA", "brazil", "pts", 0, False),
     "mini índice": AtivoMonitorado("IBOV", "BMFBOVESPA", "brazil", "pts", 0, False),
@@ -473,6 +480,15 @@ REGEX_COMANDO_RANKING = re.compile(
 REGEX_COMANDO_START = re.compile(r"^/(?:start|ajuda|help|menu)(?:@[A-Za-z0-9_]+)?\b", flags=re.IGNORECASE)
 REGEX_CHAMADO_ROBO = re.compile(
     r"\b(?:rob[ôo]\s*magnata|magnata|osmagnatasdab3bot|faria_limerbot|peregr1nobot)\b",
+    flags=re.IGNORECASE,
+)
+REGEX_PERGUNTA_CAUSAL_OU_MACRO = re.compile(
+    r"(?:\?|\bpor\s*qu[êe]\b|\bporque\b|\bpq\b|"
+    r"\bo\s*que\s+(?:explica|causou|motivou|aconteceu|houve|move|est[áa]\s+acontecendo|t[áa]\s+acontecendo|fez)\b|"
+    r"\bqual\s+(?:o\s+motivo|a\s+raz[ãa]o|a\s+causa|a\s+explica[çc][ãa]o|foi|era)\b|"
+    r"\bquanto\s+(?:estava|era|custava|valia|caiu|subiu|bateu|fechou|chegou|rendeu|variou)\b|"
+    r"\b(?:caindo|subindo|derretendo|disparando|desabando|caiu|subiu|despencou|disparou|recuando|recuou)\b|"
+    r"\b(?:selic|ipca|infla[çc][ãa]o|juros?|copom|fomc|fed|treasur\w*|vix|dxy|cen[áa]rio\s+macro|macroeconomia)\b)",
     flags=re.IGNORECASE,
 )
 REGEX_INTENCAO_PERGUNTA = re.compile(
@@ -1091,11 +1107,16 @@ def _calc_atr_wilder(highs: List[float], lows: List[float], closes: List[float],
 
 def obter_historico_10_anos(
     ativo: AtivoMonitorado,
+    ajustar_proventos: bool = True,
 ) -> Tuple[List[Tuple[float, float, float, float, float, float]], str]:
-    """Busca 10 ANOS completos de dados históricos reais ( ~2.520 a 3.650 velas diárias OHLCV )
-    com cache de 30 minutos para alimentar o motor de padrões, Esperança Matemática e Teoria dos Jogos.
+    """Busca 10 ANOS completos de dados históricos reais (~2.520 a 3.650 velas diárias OHLCV)
+    com cache de 30 minutos. Armazena simultaneamente a série ajustada por proventos (`ADJ`, para backtest/ML)
+    e a série nominal de tela (`RAW`, para consultas de cotações históricas exatas da época).
     """
-    chave = f"{ativo.exchange}:{ativo.simbolo}:10Y"
+    sufixo_modo = "ADJ" if ajustar_proventos else "RAW"
+    chave = f"{ativo.exchange}:{ativo.simbolo}:10Y:{sufixo_modo}"
+    chave_adj = f"{ativo.exchange}:{ativo.simbolo}:10Y:ADJ"
+    chave_raw = f"{ativo.exchange}:{ativo.simbolo}:10Y:RAW"
     agora_m = time.monotonic()
     if chave in _CACHE_HISTORICO_10A:
         ts_c, velas_c, fonte_c = _CACHE_HISTORICO_10A[chave]
@@ -1106,6 +1127,7 @@ def obter_historico_10_anos(
         return [], ""
 
     velas: List[Tuple[float, float, float, float, float, float]] = []
+    velas_nominais_par: List[Tuple[float, float, float, float, float, float]] = []
     fonte = ""
 
     # 1. Yahoo Finance v8 (range=10y, interval=1d): retorna 10 anos em 1 requisição para B3, WIN/IBOV, WDO, Ouro, BDRs e Cripto
@@ -1140,29 +1162,37 @@ def obter_historico_10_anos(
                 vols = q0.get("volume") or []
                 usar_adj = (ativo.screener == "brazil") and (len(adj_list) == len(closes))
                 n_pts = min(len(closes), len(opens), len(highs), len(lows))
-                coletadas: List[Tuple[float, float, float, float, float, float]] = []
+                coletadas_adj: List[Tuple[float, float, float, float, float, float]] = []
+                coletadas_raw: List[Tuple[float, float, float, float, float, float]] = []
                 for i in range(n_pts):
                     c_raw = _num(closes[i])
                     if c_raw <= 0:
                         continue
+                    ts_i = _num(timestamps[i] if i < len(timestamps) else 0.0)
+                    o_raw = _num(opens[i], c_raw)
+                    h_raw = max(_num(highs[i], c_raw), o_raw, c_raw)
+                    l_raw = min(_num(lows[i], c_raw), o_raw, c_raw)
+                    v = max(_num(vols[i] if i < len(vols) else 0.0), 0.0)
+                    coletadas_raw.append((ts_i, o_raw, h_raw, l_raw, c_raw, v))
+
                     fator_adj = 1.0
                     if usar_adj and adj_list[i] is not None:
                         adj_c = _num(adj_list[i])
                         if adj_c > 0 and 0.02 <= (adj_c / c_raw) <= 20.0:
                             fator_adj = adj_c / c_raw
-                    c = c_raw * fator_adj
-                    ts_i = _num(timestamps[i] if i < len(timestamps) else 0.0)
-                    o = _num(opens[i], c_raw) * fator_adj
-                    h = max(_num(highs[i], c_raw) * fator_adj, o, c)
-                    l = min(_num(lows[i], c_raw) * fator_adj, o, c)
-                    v = _num(vols[i] if i < len(vols) else 0.0)
-                    coletadas.append((ts_i, o, h, l, c, max(v, 0.0)))
-                if len(coletadas) >= 40:
-                    velas = coletadas
+                    c_a = c_raw * fator_adj
+                    o_a = o_raw * fator_adj
+                    h_a = max(h_raw * fator_adj, o_a, c_a)
+                    l_a = min(l_raw * fator_adj, o_a, c_a)
+                    coletadas_adj.append((ts_i, o_a, h_a, l_a, c_a, v))
+                if len(coletadas_adj) >= 40:
+                    velas = coletadas_adj
+                    velas_nominais_par = coletadas_raw
                     fonte = "Yahoo Finance 10Y"
                     break
             except Exception:
                 velas.clear()
+                velas_nominais_par.clear()
 
     # 2. Cripto Multi-Página Binance Vision CDN (até 4x1000 = 4.000 dias ~ 10,9 anos)
     if ativo.screener == "crypto" and len(velas) < 365:
@@ -1245,8 +1275,10 @@ def obter_historico_10_anos(
             pass
 
     if len(velas) >= 40:
-        _CACHE_HISTORICO_10A[chave] = (time.monotonic(), velas, fonte)
-        return velas, fonte
+        ts_save = time.monotonic()
+        _CACHE_HISTORICO_10A[chave_adj] = (ts_save, velas, fonte)
+        _CACHE_HISTORICO_10A[chave_raw] = (ts_save, velas_nominais_par if velas_nominais_par else velas, fonte)
+        return (_CACHE_HISTORICO_10A[chave][1], fonte)
 
     return [], ""
 
@@ -3909,6 +3941,166 @@ def conversar_como_trader_humano_gemini(
     return None
 
 
+def _coletar_drivers_cross_asset_resumo(simbolo: str = "", screener: str = "", permitir_rede: bool = True) -> str:
+    """Coleta variações do dia dos principais motores globais/domésticos para explicar altas e quedas."""
+    if not permitir_rede:
+        return ""
+    pares_consulta: List[Tuple[str, str, str, int]] = [
+        ("Dólar", "BRL=X", "R$", 2),
+        ("DXY", "DX-Y.NYB", "", 1),
+        ("Brent", "BZ=F", "US$", 2),
+        ("S&P Fut", "ES=F", "", 0),
+        ("Ibovespa", "^BVSP", "", 0),
+        ("Ouro", "GC=F", "US$", 0),
+    ]
+    sim_up = (simbolo or "").upper().strip()
+    if sim_up in _MAPA_ADR_B3:
+        adr_s = _MAPA_ADR_B3[sim_up]
+        pares_consulta.insert(0, (f"ADR {adr_s}", adr_s, "US$", 2))
+    elif (screener or "").lower() == "crypto" and sim_up != "BTCUSDT":
+        pares_consulta.insert(0, ("Bitcoin", "BTC-USD", "US$", 0))
+
+    itens: List[str] = []
+    for nome_d, yf_s, pref_m, dec_d in pares_consulta:
+        cot = _obter_cotacao_driver_rapida(yf_s)
+        if not cot:
+            continue
+        preco_d, var_d = cot
+        if pref_m:
+            txt_p = f"{pref_m} {preco_d:.{dec_d}f}"
+        else:
+            txt_p = f"{preco_d:.{dec_d}f}"
+        itens.append(f"{nome_d} {txt_p} ({var_d:+.1f}%)".replace(".", ","))
+        if len(itens) >= 5:
+            break
+    return " · ".join(itens)
+
+
+def gerar_explicacao_causal_deterministica(snap: SnapshotIndicadores, plano: PlanoRisco) -> str:
+    """Gera diagnóstico causal enxuto baseado nos indicadores e drivers cross-asset reais (fallback 0 tokens)."""
+    verbo = "sobe" if snap.variacao_pct >= 0.15 else ("cai" if snap.variacao_pct <= -0.15 else "opera estável")
+    pos_sma = "acima da SMA200" if snap.preco_atual >= snap.sma_200 else "abaixo da SMA200"
+    drivers = _coletar_drivers_cross_asset_resumo(snap.simbolo, snap.screener)
+    base = (
+        f"<b>Drivers do Movimento:</b> {html.escape(snap.simbolo)} {verbo} (<b>{snap.variacao_pct:+.2f}%</b>), "
+        f"{pos_sma} com RSI {snap.rsi:.0f} e ADX {snap.adx:.0f}."
+    ).replace(".", ",")
+    if drivers:
+        base += f" Fluxo correlato: {html.escape(drivers)}."
+    return base
+
+
+def montar_panorama_macro_mercado_ao_vivo(permitir_rede: bool = True) -> Tuple[str, str]:
+    """Constrói contexto factual e card HTML determinístico para perguntas macro/mercado sem ticker específico."""
+    try:
+        painel = carregar_painel_macro_10_anos(forcar_atualizacao=False)
+        est = obter_estado_macro_asof(painel)
+    except Exception:
+        painel = None
+        est = None
+
+    drivers = _coletar_drivers_cross_asset_resumo(permitir_rede=permitir_rede)
+    if est is None:
+        txt_fb = f"🌐 <b>Fluxo de Mercado Hoje:</b> {html.escape(drivers or 'Dados macro temporariamente indisponíveis.')}"
+        return txt_fb, txt_fb
+
+    alerta_cal = (
+        f"\n⚠️ <b>Calendário Monetário:</b> {html.escape(est.proximo_evento_monetario)} em {est.horas_ate_evento:.0f}h"
+        if est.alerta_risco_evento
+        else ""
+    )
+    ctx_llm = (
+        f"PANORAMA MACRO ATUAL: Brasil -> Selic {est.selic_meta_aa:.2f}% a.a. ({est.ciclo_monetario_br}), "
+        f"IPCA 12m {est.ipca_12m_aa:.2f}%, Juro Real Fisher {est.juro_real_br_aa:+.2f}% | "
+        f"EUA/Global -> Fed Funds {est.fed_funds_aa:.2f}%, US10Y {est.us10y_aa:.2f}%, US2Y {est.us2y_aa:.2f}% "
+        f"(Curva 10Y-2Y {est.curva_us_10y2y:+.2f}pp), Diferencial Brasil-EUA {est.diff_juros_br_us:+.2f}pp, "
+        f"VIX {est.vix_nivel:.1f} ({est.regime_liquidez_global}). "
+        f"COTAÇÕES CROSS-ASSET DO DIA: {drivers or 'N/D'}."
+    )
+    card_html = (
+        f"🌐 <b>Panorama Macro &amp; Fluxo de Mercado</b>\n\n"
+        f"🇧🇷 <b>Brasil:</b> Selic <b>{est.selic_meta_aa:.2f}%</b> · IPCA 12m <b>{est.ipca_12m_aa:.1f}%</b> · "
+        f"Juro Real Fisher <b>{est.juro_real_br_aa:+.2f}%</b> ({html.escape(est.ciclo_monetario_br)})\n"
+        f"🇺🇸 <b>EUA &amp; Liquidez:</b> Fed <b>{est.fed_funds_aa:.2f}%</b> · US10Y <b>{est.us10y_aa:.2f}%</b> "
+        f"(Curva {est.curva_us_10y2y:+.2f}pp) · VIX <b>{est.vix_nivel:.1f}</b> ({html.escape(est.regime_liquidez_global.split()[0])})"
+    ).replace(".", ",")
+    if drivers:
+        card_html += f"\n📊 <b>Drivers Hoje:</b> {html.escape(drivers)}"
+    card_html += alerta_cal
+    return ctx_llm, card_html
+
+
+def responder_consulta_historica_ou_macro_gemini(
+    pergunta_usuario: str,
+    nome_usuario: str,
+    contexto_factual: str,
+    historico_mensagens_recentes: List[Dict[str, str]],
+    api_key: str = GEMINI_API_KEY,
+) -> Optional[str]:
+    """Responde dúvidas explicativas ('por que caiu?') e consultas a dados passados com 100% de grounding factual."""
+    global _MODELO_VENCEDOR_SESSAO
+    if not api_key or not contexto_factual:
+        return None
+    modelos = descobrir_modelos_gemini_gratuitos(api_key)
+    if not modelos:
+        return None
+
+    system_instruction = (
+        "Você é o Estrategista-Chefe Quantitativo e Macroeconômico do grupo 'Os Magnatas da B3'.\n"
+        "REGRAS INVIOLÁVEIS:\n"
+        "1. GROUNDING 100% ESTRITO: Responda usando EXCLUSIVAMENTE as cotações históricas (de tela e ajustadas por proventos), "
+        "variações percentuais, taxas (Selic, IPCA, Juro Real Fisher, Fed Funds, US10Y, VIX, DXY, Brent, ADRs) e eventos presentes "
+        "no bloco FATOS VERIFICADOS. É PROIBIDO inventar números, datas ou manchetes externas.\n"
+        "2. CLAREZA CAUSAL: Explique de forma objetiva o mecanismo econômico/técnico por trás da alta, queda ou dado consultado. "
+        "Quando houver diferença relevante entre preço de tela da época e retorno total com dividendos, cite ambos com clareza.\n"
+        "3. FORMATO CURTO (280 A 780 CARACTERES): Direto, denso e institucional. Use apenas tags HTML <b> e <i> (sem Markdown ou <code>). "
+        "Nunca cite IA, Gemini ou algoritmo."
+    )
+    bloco_hist = ""
+    if historico_mensagens_recentes:
+        linhas_h = [f"- {m.get('autor', 'Trader')}: {m.get('texto', '')}" for m in historico_mensagens_recentes[-3:]]
+        bloco_hist = "CONTEXTO DA CONVERSA:\n" + "\n".join(linhas_h) + "\n\n"
+
+    user_prompt = (
+        f"{bloco_hist}"
+        f"FATOS VERIFICADOS (SÉRIES OFICIAIS 10 ANOS & TEMPO REAL):\n{contexto_factual}\n\n"
+        f"PERGUNTA DE {nome_usuario or 'Trader'}: \"{pergunta_usuario}\"\n\n"
+        "Responda diretamente à pergunta em português (máximo 750 caracteres) com base nos fatos acima:"
+    )
+    payload = {
+        "systemInstruction": {"parts": [{"text": system_instruction}]},
+        "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+        "generationConfig": {"temperature": 0.15, "maxOutputTokens": 1000},
+    }
+
+    for modelo in modelos:
+        try:
+            resp = requests.post(
+                f"{GEMINI_API_BASE}/{modelo}:generateContent",
+                headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+                json=payload,
+                timeout=15,
+            )
+            if resp.status_code == 200:
+                cand0 = ((resp.json() or {}).get("candidates") or [{}])[0]
+                finish_reason = str(cand0.get("finishReason") or "")
+                partes = cand0.get("content", {}).get("parts", [])
+                texto = "".join(p.get("text", "") for p in partes if isinstance(p, dict) and not p.get("thought"))
+                texto_limpo = _sanitizar_html_telegram(texto)
+                sem_tags = re.sub(r"<[^>]+>", "", texto_limpo).strip()
+                if len(sem_tags) >= 50 and finish_reason.upper() != "MAX_TOKENS" and sem_tags[-1] in (".", "?", "!", ")", "%"):
+                    _MODELO_VENCEDOR_SESSAO = modelo
+                    return texto_limpo
+                _MODELOS_DEGRADADOS_SESSAO.add(modelo)
+            elif resp.status_code in (404, 429):
+                _MODELOS_BLOQUEADOS_SESSAO.add(modelo)
+            else:
+                _MODELOS_DEGRADADOS_SESSAO.add(modelo)
+        except Exception:
+            _MODELOS_DEGRADADOS_SESSAO.add(modelo)
+    return None
+
+
 # ==============================================================================
 # 7. HISTÓRICO COM AUTO-SYNC DE BOT_ID (EVITA TRAVAR AO TROCAR TOKEN DO BOT!)
 # ==============================================================================
@@ -4886,6 +5078,9 @@ def _resumir_ativo_para_conversa(
 
     if valor_banca_usuario and valor_banca_usuario > 0:
         resumo += " | " + _calcular_simulacao_banca_usuario(snap, plano, valor_banca_usuario)
+    drivers_dia = _coletar_drivers_cross_asset_resumo(snap.simbolo, snap.screener)
+    if drivers_dia:
+        resumo += f" | Drivers Correlatos Hoje: {drivers_dia}"
     return resumo
 
 
@@ -5097,9 +5292,81 @@ def responder_perguntas_chat(
             mapa_aguardando.pop(user_id_str, None)
             mudou_estado = True
 
+        eh_cmd_analise_explicito = bool(REGEX_COMANDO_CHAT.search(texto.lower()))
+        eh_duvida_causal_ou_macro = bool(REGEX_PERGUNTA_CAUSAL_OU_MACRO.search(texto)) and not eh_cmd_sugestao_explicito
+        periodo_hist = None if eh_cmd_sugestao_explicito else extrair_periodo_historico_da_pergunta(texto)
+
+        # 3B. Consulta a Dados Passados (10 Anos: cotações nominais de tela, retorno c/ dividendos, macro e eventos da época)
+        if periodo_hist is not None and not eh_cmd_analise_explicito:
+            ativo_hist = ativo_pedido
+            ultimo_simb_h = str(sessao_chat.get("ultimo_simbolo") or "")
+            pergunta_so_macro = bool(
+                re.search(r"\b(?:selic|ipca|infla[çc][ãa]o|copom|fomc|fed|treasur\w*|vix)\b", texto.lower())
+            )
+            if ativo_hist is None and eh_reply_ao_bot and ultimo_simb_h and not pergunta_so_macro:
+                ativo_hist = identificar_ativo_na_pergunta(ultimo_simb_h, eh_resposta_ao_bot=True)
+
+            try:
+                painel_h = carregar_painel_macro_10_anos(forcar_atualizacao=False)
+            except Exception:
+                painel_h = None
+
+            velas_nom_h: List[Tuple[float, float, float, float, float, float]] = []
+            velas_adj_h: List[Tuple[float, float, float, float, float, float]] = []
+            p_hoje_h = 0.0
+            if ativo_hist is not None:
+                velas_adj_h, _ = obter_historico_10_anos(ativo_hist, ajustar_proventos=True)
+                velas_nom_h, _ = obter_historico_10_anos(ativo_hist, ajustar_proventos=False)
+                if velas_nom_h:
+                    p_hoje_h = float(velas_nom_h[-1][4])
+
+            res_hist = consultar_dados_historicos_10a(
+                periodo=periodo_hist,
+                painel_macro=painel_h,
+                simbolo=ativo_hist.simbolo if ativo_hist else "",
+                screener=ativo_hist.screener if ativo_hist else "",
+                moeda=ativo_hist.moeda if ativo_hist else "R$",
+                casas_decimais=ativo_hist.casas_decimais if ativo_hist else 2,
+                velas_nominais_10a=velas_nom_h,
+                velas_ajustadas_10a=velas_adj_h,
+                preco_atual_hoje=p_hoje_h,
+            )
+            if res_hist.encontrou_dados:
+                resp_hist_html: Optional[str] = None
+                if USAR_GEMINI_HIBRIDO_PERGUNTAS:
+                    resp_hist_html = responder_consulta_historica_ou_macro_gemini(
+                        pergunta_usuario=texto,
+                        nome_usuario=nome_user,
+                        contexto_factual=res_hist.contexto_factual_llm,
+                        historico_mensagens_recentes=hist_msgs,
+                    )
+                if not resp_hist_html:
+                    resp_hist_html = res_hist.card_html_deterministico
+
+                if enviar_telegram_html(resp_hist_html, chat_id=chat_id_msg, reply_to_message_id=msg_id):
+                    _registrar_turno_conversa(
+                        historico,
+                        chat_id_msg,
+                        nome_user,
+                        texto,
+                        resp_hist_html,
+                        ativo_hist.simbolo if ativo_hist else ultimo_simb_h,
+                    )
+                    mudou_estado = True
+                    respondidas += 1
+                    logger.info("🕰️ Consulta histórica (%s | ativo=%s) respondida.", periodo_hist.rotulo_periodo, ativo_hist.simbolo if ativo_hist else "MACRO")
+                continue
+
         # 4. Comando /sugestao (ou pedido de sugestão de mercado)
         if not ativo_pedido:
-            pedido_rec = identificar_pedido_recomendacao_ranking(texto, bot_username=bot_username)
+            pedido_rec = (
+                None
+                if (eh_duvida_causal_ou_macro and not eh_cmd_sugestao_explicito and not REGEX_PEDIDO_RECOMENDACAO.search(texto.lower()))
+                else identificar_pedido_recomendacao_ranking(texto, bot_username=bot_username)
+            )
+            # Evita confundir "por que o mercado caiu?" com pedido de sugestão de carteira
+            if pedido_rec and eh_duvida_causal_ou_macro and not eh_cmd_sugestao_explicito and re.search(r"\b(?:por\s*qu[êe]|porque|pq|explica|caiu|caindo|subiu|subindo|selic|ipca|juros|fed|vix)\b", texto.lower()):
+                pedido_rec = None
             if pedido_rec:
                 modalidade_rec, segmento_rec = pedido_rec
                 quer_venda = bool(re.search(r"\b(?:venda|vendido|short|queda)\b", texto.lower()))
@@ -5138,13 +5405,36 @@ def responder_perguntas_chat(
                     logger.info("✅ /sugestao enviada com gráfico real de %s.", simb_foco)
                 continue
 
-            # Continuação de conversa via Reply direto ao bot (ex: "e no 15m?", "tenho 3000 reais")
+            # Continuação de conversa via Reply direto ao bot (ex: "e no 15m?", "por que caiu?", "tenho 3000 reais")
             ultimo_simb = str(sessao_chat.get("ultimo_simbolo") or "")
-            if eh_reply_ao_bot and ultimo_simb:
+            pergunta_macro_geral = bool(
+                re.search(r"\b(?:selic|ipca|infla[çc][ãa]o|copom|fomc|fed|treasur\w*|cen[áa]rio\s+macro)\b", texto.lower())
+            )
+            if eh_reply_ao_bot and ultimo_simb and not pergunta_macro_geral:
                 ativo_pedido = identificar_ativo_na_pergunta(ultimo_simb, eh_resposta_ao_bot=True)
 
+            # 4B. Dúvida Macro / Mercado Geral sem ticker específico (ex: "@bot como estão os juros hoje?", "@bot por que o mercado tá estressado?")
+            if not ativo_pedido and eh_duvida_causal_ou_macro:
+                ctx_macro_live, card_macro_live = montar_panorama_macro_mercado_ao_vivo()
+                resp_macro_html: Optional[str] = None
+                if USAR_GEMINI_HIBRIDO_PERGUNTAS:
+                    resp_macro_html = responder_consulta_historica_ou_macro_gemini(
+                        pergunta_usuario=texto,
+                        nome_usuario=nome_user,
+                        contexto_factual=ctx_macro_live,
+                        historico_mensagens_recentes=hist_msgs,
+                    )
+                if not resp_macro_html:
+                    resp_macro_html = card_macro_live
+                if enviar_telegram_html(resp_macro_html, chat_id=chat_id_msg, reply_to_message_id=msg_id):
+                    _registrar_turno_conversa(historico, chat_id_msg, nome_user, texto, resp_macro_html)
+                    mudou_estado = True
+                    respondidas += 1
+                    logger.info("🌐 Dúvida macro/mercado respondida para %s.", nome_user)
+                continue
+
             if not ativo_pedido:
-                ajuda_curta = "Envie <b>/sugestao</b> ou digite o ticker (ex: <b>/analise PETR4</b>)."
+                ajuda_curta = "Envie <b>/sugestao</b>, <b>/analise TICKER</b> ou pergunte marcando meu @ (ex: <i>por que o dólar caiu?</i> ou <i>quanto estava PETR4 em mar/2020?</i>)."
                 if enviar_telegram_html(ajuda_curta, chat_id=chat_id_msg, reply_to_message_id=msg_id):
                     mudou_estado = True
                     respondidas += 1
@@ -5193,10 +5483,16 @@ def responder_perguntas_chat(
             q10.vantagem_estatistica = False
             q10.kelly_seguro_pct = 0.0
 
-        # Por padrão USAR_GEMINI_NO_CHAT = False -> ZERO gasto de tokens de IA!
-        tem_duvida_aberta = bool(eh_reply_ao_bot or "?" in texto or valor_banca_user)
+        # Modo Híbrido:
+        # - /analise TICKER puro -> 0 tokens (card quantitativo determinístico + gráfico PNG).
+        # - Pergunta explicativa/causal com @menção ("por que o dólar está caindo?", "o que explica a queda?")
+        #   ou Reply com dúvida/banca -> aciona explicação contextualizada com números reais + validador pós-LLM!
+        deve_explicar_duvida = (not eh_cmd_analise_explicito or "?" in texto) and bool(
+            eh_duvida_causal_ou_macro or eh_reply_ao_bot or valor_banca_user
+        )
+        usar_ia_nesta_msg = USAR_GEMINI_NO_CHAT or (USAR_GEMINI_HIBRIDO_PERGUNTAS and deve_explicar_duvida)
         resposta_html: Optional[str] = None
-        if USAR_GEMINI_NO_CHAT and tem_duvida_aberta:
+        if usar_ia_nesta_msg and deve_explicar_duvida:
             contexto_ativo = _resumir_ativo_para_conversa(snap, plano, aprovado_pre, status_vies, valor_banca_usuario=valor_banca_user)
             resposta_cand = conversar_como_trader_humano_gemini(
                 pergunta_usuario=texto,
@@ -5214,6 +5510,10 @@ def responder_perguntas_chat(
         if not resposta_html or len(resposta_html) > 950:
             auditoria_fb = gerar_auditoria_quant_fallback(snap, plano)
             resposta_html = formatar_resposta_analise_chat_html(snap, plano, auditoria_fb, status_vies, nome_usuario=nome_user)
+            if eh_duvida_causal_ou_macro:
+                nota_causal = "\n\n💡 " + gerar_explicacao_causal_deterministica(snap, plano)
+                if len(resposta_html) + len(nota_causal) <= 980:
+                    resposta_html += nota_causal
             if valor_banca_user and valor_banca_user > 0:
                 resposta_html += "\n\n💰 " + html.escape(_calcular_simulacao_banca_usuario(snap, plano, valor_banca_user))
 
