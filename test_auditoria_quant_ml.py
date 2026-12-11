@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import math
 from pathlib import Path
 from typing import List, Tuple
@@ -10,6 +11,8 @@ import numpy as np
 import pytest
 
 import bot_daytrade as bot
+import macro_engine as macro
+import memoria_historica_10a as mem10
 import quant_xgboost as qxgb
 
 
@@ -411,17 +414,20 @@ def test_chat_roteamento_lotes_minicontratos_e_mascaramento_token() -> None:
 
 
 def test_modelos_producao_serializados_em_models_dir() -> None:
-    """Verifica os 8 artefatos reais .ubj e .meta.json treinados via Purged Walk-Forward em `models/`."""
+    """Verifica os 10 artefatos reais v2.0 (.ubj e .meta.json) treinados via Purged Walk-Forward em `models/`."""
     esperados = (
         "xgb_b3_long",
         "xgb_b3_short",
         "xgb_cripto_long",
         "xgb_cripto_short",
-        "xgb_global_long",
-        "xgb_global_short",
+        "xgb_bdrs_long",
+        "xgb_bdrs_short",
+        "xgb_fx_metais_long",
+        "xgb_fx_metais_short",
         "xgb_geral_long",
         "xgb_geral_short",
     )
+    assert len(qxgb.FEATURE_NAMES) == 29
     velas = _gerar_serie_ohlcv_deterministica(n=275, ts_inicial=1_700_000_000.0)
     ts_pos = velas[-1][0] + 90_000.0
 
@@ -429,6 +435,7 @@ def test_modelos_producao_serializados_em_models_dir() -> None:
         carregado = qxgb.carregar_modelo_serializado(mid)
         assert carregado is not None, f"Artefato {mid} ausente ou inválido em {qxgb.MODELS_DIR_DEFAULT}"
         bst, meta = carregado
+        assert meta["feature_schema_version"] == "xgb-quant-v2.0"
         assert meta["feature_names"] == list(qxgb.FEATURE_NAMES)
         assert meta["num_trees"] >= 12
         assert bst.num_boosted_rounds() >= 12
@@ -436,8 +443,11 @@ def test_modelos_producao_serializados_em_models_dir() -> None:
     for scr, simb, dir_op in (
         ("brazil", "PETR4", "COMPRA"),
         ("brazil", "VALE3", "VENDA"),
+        ("crypto", "BTCUSDT", "COMPRA"),
         ("crypto", "BTCUSDT", "VENDA"),
-        ("cfd", "XAUUSD", "COMPRA"),
+        ("brazil", "NVDC34", "COMPRA"),
+        ("brazil", "NVDC34", "VENDA"),  # Fallback automático p/ xgb_geral_short aprovado
+        ("cfd", "XAUUSD", "VENDA"),
     ):
         pred = qxgb.prever_probabilidade_xgboost(
             velas=velas,
@@ -447,7 +457,250 @@ def test_modelos_producao_serializados_em_models_dir() -> None:
             direcao=dir_op,
             agora_utc_ts=ts_pos,
         )
-        assert pred.disponivel is True
+        assert pred.disponivel is True, f"Falha inesperada em {simb} {dir_op}: {pred.sinal_label}"
         assert 0.05 <= pred.prob_vitoria_calibrada <= 0.92
         assert pred.fator_chave_shap != ""
+
+    # Gate de qualidade OOS: xgb_fx_metais_long (AUC OOS = 0.5000 < 0.510) entra honestamente em quarentena
+    pred_quarentena = qxgb.prever_probabilidade_xgboost(
+        velas=velas,
+        intervalo="1d",
+        screener="cfd",
+        simbolo="XAUUSD",
+        direcao="COMPRA",
+        agora_utc_ts=ts_pos,
+    )
+    assert pred_quarentena.disponivel is False
+    assert "QUARENTENA OOS" in pred_quarentena.sinal_label
+
+
+def test_macro_release_lag_ipca_e_paridade_causal_29_features() -> None:
+    """Garante zero look-ahead no IPCA (+15d pós-fim do mês) e paridade bit-a-bit das 29 features."""
+    meses_ipca = [(dt.date(2021, m, 1), 0.50) for m in range(1, 13)] + [
+        (dt.date(2022, 1, 1), 0.50),
+        (dt.date(2022, 2, 1), 0.50),
+        (dt.date(2022, 3, 1), 2.50),  # Choque inflacionário em março/2022
+    ]
+    pares_ipca12 = macro._construir_ipca_12m_com_lag_divulgacao(meses_ipca, release_lag_dias=15)
+    serie_ipca = macro.SerieTemporalAsOf(pares_ipca12)
+
+    ts_31_mar = dt.datetime(2022, 3, 31, 22, 0, tzinfo=dt.timezone.utc).timestamp()
+    ts_10_abr = dt.datetime(2022, 4, 10, 18, 0, tzinfo=dt.timezone.utc).timestamp()
+    ts_16_abr = dt.datetime(2022, 4, 16, 12, 0, tzinfo=dt.timezone.utc).timestamp()
+
+    # Em 31/mar e 10/abr o IPCA de março AINDA NÃO FOI DIVULGADO pelo IBGE -> deve ver apenas fev/2022 (~6.17%)
+    val_31_mar = serie_ipca.valor_asof(ts_31_mar)
+    val_10_abr = serie_ipca.valor_asof(ts_10_abr)
+    val_16_abr = serie_ipca.valor_asof(ts_16_abr)
+    assert val_31_mar == pytest.approx(val_10_abr, abs=1e-4)
+    assert val_16_abr > (val_10_abr + 1.8)
+
+    # Verifica imutabilidade causal das 29 features sob mutação macro futura
+    velas = _gerar_serie_ohlcv_deterministica(n=260, ts_inicial=1_640_000_000.0)
+    idx_t = 220
+    ts_corte = velas[idx_t][0] + 86400.0
+
+    base_pares = [(1_630_000_000.0 + k * 86400.0, 10.0 + 0.02 * (k % 15)) for k in range(450)]
+    painel_limpo = macro.PainelMacro10Anos(
+        selic_diaria=macro.SerieTemporalAsOf(base_pares),
+        ipca_12m_divulgado=macro.SerieTemporalAsOf(base_pares),
+        fed_funds=macro.SerieTemporalAsOf(base_pares),
+        us10y=macro.SerieTemporalAsOf(base_pares),
+        us2y=macro.SerieTemporalAsOf(base_pares),
+        us_real_10y=macro.SerieTemporalAsOf(base_pares),
+        us_cpi_12m_divulgado=macro.SerieTemporalAsOf(base_pares),
+        vix=macro.SerieTemporalAsOf(base_pares),
+        dxy=macro.SerieTemporalAsOf(base_pares),
+        bench_ibov=macro.SerieTemporalAsOf(base_pares),
+        bench_btc=macro.SerieTemporalAsOf(base_pares),
+        bench_sp500=macro.SerieTemporalAsOf(base_pares),
+    )
+    mat_1 = qxgb.extrair_matriz_features_causais(velas, painel_macro=painel_limpo, screener="brazil", simbolo="PETR4")
+    vet_1 = qxgb.extrair_vetor_features_fechadas(
+        velas, idx_t=idx_t, painel_macro=painel_limpo, screener="brazil", simbolo="PETR4"
+    )
+    np.testing.assert_allclose(vet_1[0], mat_1[idx_t], rtol=0.0, atol=0.0, equal_nan=True)
+
+    # Altera violentamente todos os pontos macro após `ts_corte`
+    pares_mutados = [(ts, (val * 50.0 if ts > ts_corte else val)) for ts, val in base_pares]
+    painel_mutado = macro.PainelMacro10Anos(
+        selic_diaria=macro.SerieTemporalAsOf(pares_mutados),
+        ipca_12m_divulgado=macro.SerieTemporalAsOf(pares_mutados),
+        fed_funds=macro.SerieTemporalAsOf(pares_mutados),
+        us10y=macro.SerieTemporalAsOf(pares_mutados),
+        us2y=macro.SerieTemporalAsOf(pares_mutados),
+        us_real_10y=macro.SerieTemporalAsOf(pares_mutados),
+        us_cpi_12m_divulgado=macro.SerieTemporalAsOf(pares_mutados),
+        vix=macro.SerieTemporalAsOf(pares_mutados),
+        dxy=macro.SerieTemporalAsOf(pares_mutados),
+        bench_ibov=macro.SerieTemporalAsOf(pares_mutados),
+        bench_btc=macro.SerieTemporalAsOf(pares_mutados),
+        bench_sp500=macro.SerieTemporalAsOf(pares_mutados),
+    )
+    mat_2 = qxgb.extrair_matriz_features_causais(velas, painel_macro=painel_mutado, screener="brazil", simbolo="PETR4")
+    np.testing.assert_allclose(mat_2[idx_t], mat_1[idx_t], rtol=0.0, atol=0.0, equal_nan=True)
+
+
+def test_calendario_monetario_pre_copom_fomc() -> None:
+    ts_pre_fomc = dt.datetime.fromisoformat("2026-12-09T08:00:00+00:00").timestamp()
+    nome_ev, horas_ev, alerta = macro.avaliar_risco_calendario_monetario(ts_pre_fomc)
+    assert alerta is True
+    assert 0.0 < horas_ev <= 24.0
+    assert "FOMC" in nome_ev or "COPOM" in nome_ev
+
+    ts_longe = dt.datetime.fromisoformat("2026-12-01T12:00:00+00:00").timestamp()
+    _, _, alerta_longe = macro.avaliar_risco_calendario_monetario(ts_longe)
+    assert alerta_longe is False
+
+
+def test_memoria_historica_10a_atribuicao_causal_e_bloqueio_futuro() -> None:
+    """Garante atribuição correta de choques históricos (COVID-19 / FTX) e bloqueio estrito de eventos futuros."""
+    ts_covid_ini = dt.datetime(2020, 3, 5, tzinfo=dt.timezone.utc).timestamp()
+    ts_covid_fim = dt.datetime(2020, 3, 19, tzinfo=dt.timezone.utc).timestamp()
+    ep_petr = mem10.atribuir_causa_economica_episodio(
+        ts_ini=ts_covid_ini,
+        ts_fim=ts_covid_fim,
+        variacao_pct=-46.5,
+        z_score_sigma=4.8,
+        simbolo="PETR4",
+        screener="brazil",
+        painel_macro=None,
+    )
+    assert ep_petr.evento_id == "GLOBAL_COVID19_CRASH_PETROLEO_2020"
+
+    ts_ftx_ini = dt.datetime(2022, 11, 6, tzinfo=dt.timezone.utc).timestamp()
+    ts_ftx_fim = dt.datetime(2022, 11, 15, tzinfo=dt.timezone.utc).timestamp()
+    ep_btc = mem10.atribuir_causa_economica_episodio(
+        ts_ini=ts_ftx_ini,
+        ts_fim=ts_ftx_fim,
+        variacao_pct=-24.8,
+        z_score_sigma=3.1,
+        simbolo="BTCUSDT",
+        screener="crypto",
+        painel_macro=None,
+    )
+    assert ep_btc.evento_id == "CRIPTO_QUEBRA_FTX_2022"
+
+    # Bloqueio anti-leakage: se `ts_limite_max` for dez/2019, nenhum evento de 2020+ pode vazar!
+    ts_limite_2019 = dt.datetime(2019, 12, 31, tzinfo=dt.timezone.utc).timestamp()
+    ep_bloqueado = mem10.atribuir_causa_economica_episodio(
+        ts_ini=ts_covid_ini,
+        ts_fim=ts_covid_fim,
+        variacao_pct=-46.5,
+        z_score_sigma=4.8,
+        simbolo="PETR4",
+        screener="brazil",
+        painel_macro=None,
+        ts_limite_max=ts_limite_2019,
+    )
+    assert ep_bloqueado.evento_id == "OSCILACAO_ENDOGENA_SETORIAL"
+
+
+def test_bloqueio_xgb_diario_em_timeframe_curto_15m() -> None:
+    velas = _gerar_serie_ohlcv_deterministica(n=270, ts_inicial=1_700_000_000.0, passo_s=900)
+    pred_15m = qxgb.prever_probabilidade_xgboost(
+        velas=velas,
+        intervalo="15m",
+        screener="brazil",
+        simbolo="PETR4",
+        direcao="COMPRA",
+        agora_utc_ts=velas[-1][0] + 1000.0,
+    )
+    assert pred_15m.disponivel is False
+    assert pred_15m.modelo_id == "bloqueado_tf_curto"
+
+
+def test_resumo_conversa_short_sem_alvo_invertido_e_validador_pos_llm() -> None:
+    snap_s = bot.SnapshotIndicadores(
+        simbolo="PETR4",
+        exchange="BMFBOVESPA",
+        screener="brazil",
+        intervalo="1d",
+        moeda="R$",
+        casas_decimais=2,
+        preco_atual=36.00,
+        abertura=36.40,
+        maxima=36.50,
+        minima=35.80,
+        ema_9=36.30,
+        ema_21=36.90,
+        sma_200=38.00,
+        rsi=38.0,
+        macd_line=-0.3,
+        macd_signal=-0.1,
+        macd_hist=-0.2,
+        volume=15_000_000.0,
+        atr=0.80,
+        adx=27.0,
+        recomendacao_tv="SELL",
+        direcao_preliminar="VENDA",
+        suporte_consolidado_1=33.50,
+        suporte_consolidado_2=32.10,
+        resistencia_consolidada_1=37.40,
+        resistencia_consolidada_2=38.90,
+        fib_618=37.20,
+    )
+    plano_s = bot.calcular_gestao_risco(
+        preco_entrada=36.00,
+        atr=0.80,
+        direcao="VENDA",
+        multiplicador_atr=1.8,
+        casas_decimais=2,
+        modalidade="SWING TRADE",
+        moeda="R$",
+        suporte_ref=33.50,
+        resistencia_ref=37.40,
+    )
+    q_fora = bot.ResultadoQuant10Anos(
+        nome_padrao="Tendência de Baixa Confirmada",
+        estrategia_teoria_jogos="⚪ FICAR DE FORA (EV ≤ 0 · Proteger Banca)",
+        esperanca_matematica_r=-0.04,
+        linha_macro_atual="Selic 14,25% (IPCA 4,8% · Real +9,4%) · Fed 4,25% · VIX 17,2",
+    )
+    snap_s.quant_10a = q_fora
+
+    resumo = bot._resumir_ativo_para_conversa(snap_s, plano_s, False, "AGUARDAR REPIQUE")
+    assert "Resistência 1 (Alvo 1)" not in resumo
+    assert f"Alvo 1 Oficial = {bot._fmt_preco(plano_s.alvo_1, 'R$', 2)}" in resumo
+    assert "Cenário Macro Atual:" in resumo
+
+    # 1. Bloqueia ordem de compra/venda imediata contra FICAR DE FORA
+    ok1, _ = bot._validar_fidelidade_resposta_llm(
+        "O papel caiu bem, <b>venda agora</b> a mercado buscando queda forte nos próximos dias.",
+        snap_s,
+        plano_s,
+        q10=q_fora,
+    )
+    assert ok1 is False
+
+    # 2. Bloqueia inversão de chamar Resistência de Alvo em Short
+    q_ativo = bot.ResultadoQuant10Anos(estrategia_teoria_jogos="🔴 VENDA AGORA (Estratégia Dominante)")
+    ok2, _ = bot._validar_fidelidade_resposta_llm(
+        "Operação de venda confirmada em PETR4, posicionando <b>alvo 1 na resistência</b> de R$ 37,40 com disciplina.",
+        snap_s,
+        plano_s,
+        q10=q_ativo,
+    )
+    assert ok2 is False
+
+    # 3. Bloqueia Stop Técnico adulterado pelo LLM
+    ok3, _ = bot._validar_fidelidade_resposta_llm(
+        "Operação vendedora alinhada na PETR4 com <b>stop técnico em R$ 41,90</b> e parcial no suporte.",
+        snap_s,
+        plano_s,
+        q10=q_ativo,
+    )
+    assert ok3 is False
+
+    # 4. Aprova resposta fiel aos preços oficiais
+    stop_fmt = bot._fmt_preco(plano_s.stop_loss, "R$", 2)
+    alvo1_fmt = bot._fmt_preco(plano_s.alvo_1, "R$", 2)
+    ok4, motivo4 = bot._validar_fidelidade_resposta_llm(
+        f"Fluxo vendedor dominante em <b>PETR4</b> sob juros reais restritivos, mantendo <b>stop técnico em {stop_fmt}</b> e parcial em <b>{alvo1_fmt}</b>. Qual tamanho de lote você pretende operar?",
+        snap_s,
+        plano_s,
+        q10=q_ativo,
+    )
+    assert ok4 is True, motivo4
+
 

@@ -1,6 +1,6 @@
 {
   "modelo_id": "xgb_b3_long",
-  "feature_schema_version": "xgb-quant-v1.0",
+  "feature_schema_version": "xgb-quant-v2.0",
   "feature_names": [
     "ret_1_atr",
     "ret_3_atr",
@@ -22,7 +22,15 @@
     "wick_asymmetry",
     "atr_pct_close",
     "vol_rel_20",
-    "pos_canal_45"
+    "pos_canal_45",
+    "macro_impulso_selic_63d",
+    "macro_aceleracao_ipca_6m",
+    "macro_choque_us10y_20d_z",
+    "macro_inclinacao_curva_20d",
+    "macro_impulso_fed_63d",
+    "macro_vix_zscore_60d",
+    "macro_dxy_ret_20d_z",
+    "cross_alpha_bench_20d"
   ],
   "direcao": "COMPRA",
   "intervalo_base": "1d",
@@ -30,44 +38,67 @@
   "rr_alvo": 1.5,
   "mult_atr_stop": 1.8,
   "custo_r": 0.06,
-  "num_trees": 16,
-  "platt_a": 0.575558,
-  "platt_b": -0.151155,
-  "oos_samples": 21152,
+  "num_trees": 29,
+  "platt_a": 0.404079,
+  "platt_b": -0.149311,
+  "oos_samples": 26439,
   "oos_folds": 5,
-  "oos_base_win_rate": 0.4545,
-  "oos_roc_auc": 0.5226,
-  "oos_brier_score": 0.2473,
-  "oos_logloss": 0.6878,
-  "oos_avg_win_net_r": 1.0053,
-  "oos_avg_loss_net_r": 0.8993,
-  "oos_top_quartile_ev_r": 0.0067,
+  "oos_base_win_rate": 0.4596,
+  "oos_roc_auc": 0.5172,
+  "oos_brier_score": 0.2482,
+  "oos_logloss": 0.6895,
+  "oos_avg_win_net_r": 1.0132,
+  "oos_avg_loss_net_r": 0.8941,
+  "oos_top_quartile_ev_r": 0.0344,
+  "qualidade_oos_aprovada": true,
   "top_features_gain": [
     [
-      "spread_ema9_21_atr",
-      65.59119415283203
+      "macro_impulso_selic_63d",
+      66.06769561767578
     ],
     [
-      "rsi_14",
-      55.72233963012695
-    ],
-    [
-      "di_spread",
-      50.40778350830078
-    ],
-    [
-      "atr_pct_close",
-      49.25654220581055
+      "macro_choque_us10y_20d_z",
+      58.900848388671875
     ],
     [
       "spread_ema21_sma200_atr",
-      46.239749908447266
+      56.30646896362305
     ],
     [
-      "dist_sma200_atr",
-      32.66709518432617
+      "spread_ema9_21_atr",
+      52.12511444091797
+    ],
+    [
+      "atr_pct_close",
+      46.472476959228516
+    ],
+    [
+      "macro_aceleracao_ipca_6m",
+      44.68098449707031
     ]
   ],
   "trained_until_utc": "2026-11-19T13:00:00+00:00",
-  "created_at_utc": "2026-12-10T22:26:16.618639+00:00"
+  "created_at_utc": "2026-12-11T12:10:44.211213+00:00",
+  "ativos_treinados": [
+    "PETR4(2272x,Yahoo Finance 10Y)",
+    "VALE3(2272x,Yahoo Finance 10Y)",
+    "ITUB4(2272x,Yahoo Finance 10Y)",
+    "BBAS3(2272x,Yahoo Finance 10Y)",
+    "PRIO3(2272x,Yahoo Finance 10Y)",
+    "WEGE3(2272x,Yahoo Finance 10Y)",
+    "BPAC11(2220x,Yahoo Finance 10Y)",
+    "GGBR4(2272x,Yahoo Finance 10Y)",
+    "ITSA4(2272x,Yahoo Finance 10Y)",
+    "BBDC4(2272x,Yahoo Finance 10Y)",
+    "B3SA3(2272x,Yahoo Finance 10Y)",
+    "CMIG4(2272x,Yahoo Finance 10Y)",
+    "SBSP3(2272x,Yahoo Finance 10Y)",
+    "RENT3(2272x,Yahoo Finance 10Y)",
+    "SUZB3(2272x,Yahoo Finance 10Y)",
+    "EQTL3(2272x,Yahoo Finance 10Y)",
+    "RADL3(2272x,Yahoo Finance 10Y)",
+    "KLBN11(2272x,Yahoo Finance 10Y)",
+    "IBOV(2264x,Yahoo Finance 10Y)",
+    "BOVA11(2271x,Yahoo Finance 10Y)"
+  ]
 }

@@ -1,0 +1,173 @@
+[
+  {
+    "id": "BR_RECESSAO_PIVOT_2016",
+    "data_inicio": "2016-01-15",
+    "data_fim": "2016-08-31",
+    "escopos": ["BRASIL", "PETROLEO", "MINERIO", "CAMBIO_BR"],
+    "titulo": "Recessão BR, Selic a 14,25% e Reprecificação Fiscal/Commodities (2016)",
+    "regime_monetario": "JURO_RESTRITIVO",
+    "mecanismo_causal": "Inflação acima de 10% a.a. com Selic travada em 14,25%, seguida por forte rali de fechamento de prêmio de risco doméstico e recuperação do petróleo e minério."
+  },
+  {
+    "id": "BR_CICLO_CORTE_SELIC_1425_650",
+    "data_inicio": "2016-10-19",
+    "data_fim": "2018-03-21",
+    "escopos": ["BRASIL"],
+    "titulo": "Desinflação e Ciclo de Corte da Selic de 14,25% para 6,50% (2016–2018)",
+    "regime_monetario": "JURO_EXPANSIONISTA",
+    "mecanismo_causal": "Queda rápida do IPCA abaixo da meta e aprovação do teto de gastos permitiram corte de 775 bps na Selic, expandindo múltiplos na B3."
+  },
+  {
+    "id": "BR_JOESLEY_DAY_2017",
+    "data_inicio": "2017-05-17",
+    "data_fim": "2017-05-31",
+    "escopos": ["BRASIL", "CAMBIO_BR"],
+    "titulo": "Choque Político Doméstico — Circuit Breaker 'Joesley Day' (Mai/2017)",
+    "regime_monetario": "JURO_EXPANSIONISTA",
+    "mecanismo_causal": "Crise institucional aguda acionou circuit breaker na B3 (-8,8% no Ibovespa em um único pregão) com disparo do dólar e dos DIs longos."
+  },
+  {
+    "id": "CRIPTO_EUFORIA_ESTOURO_ICO_2017_2018",
+    "data_inicio": "2017-11-15",
+    "data_fim": "2018-02-15",
+    "escopos": ["CRIPTO"],
+    "titulo": "Pico do Ciclo de ICOs, Estreia de Futuros CME e Desalavancagem (2017/2018)",
+    "regime_monetario": "JURO_NEUTRO",
+    "mecanismo_causal": "Euforia especulativa seguida pelo início dos contratos futuros de BTC na CME/CBOE e restrições regulatórias na Ásia, iniciando correção cíclica."
+  },
+  {
+    "id": "BR_GREVE_CAMINHONEIROS_PETR4_2018",
+    "data_inicio": "2018-05-18",
+    "data_fim": "2018-06-20",
+    "escopos": ["BRASIL", "PETROLEO", "CAMBIO_BR"],
+    "titulo": "Greve dos Caminhoneiros e Choque na Política de Preços de Combustíveis (Mai/2018)",
+    "regime_monetario": "JURO_EXPANSIONISTA",
+    "mecanismo_causal": "Paralisação logística nacional, intervenção temporária no preço do diesel e troca de comando na Petrobras derrubaram ações estatais e estressaram o câmbio."
+  },
+  {
+    "id": "US_QT_FED_TAPER_Q4_2018",
+    "data_inicio": "2018-10-03",
+    "data_fim": "2018-12-28",
+    "escopos": ["GLOBAL", "TECH_US", "CRIPTO"],
+    "titulo": "Aperto Quantitativo (QT) e Alta do Fed Funds até 2,50% (4T/2018)",
+    "regime_monetario": "JURO_RESTRITIVO",
+    "mecanismo_causal": "Encolhimento do balanço do Federal Reserve e subida dos juros americanos comprimiram liquidez global, tech e cripto até o pivô dovish de jan/2019."
+  },
+  {
+    "id": "BR_BRUMADINHO_MINERIO_2019",
+    "data_inicio": "2019-01-25",
+    "data_fim": "2019-02-20",
+    "escopos": ["MINERIO", "BRASIL"],
+    "titulo": "Rompimento em Brumadinho e Choque de Oferta no Minério de Ferro (Jan/2019)",
+    "regime_monetario": "JURO_EXPANSIONISTA",
+    "mecanismo_causal": "Desastre operacional em MG provocou gap severo de baixa em VALE3 no curto prazo e subsequente escalada global da cotação do minério de ferro por corte de oferta."
+  },
+  {
+    "id": "GLOBAL_COVID19_CRASH_PETROLEO_2020",
+    "data_inicio": "2020-02-20",
+    "data_fim": "2020-04-25",
+    "escopos": ["GLOBAL", "BRASIL", "CRIPTO", "PETROLEO", "MINERIO", "METAIS", "TECH_US", "CAMBIO_BR"],
+    "titulo": "Choque Global da Pandemia de COVID-19 e Guerra de Preços do Petróleo (Mar/2020)",
+    "regime_monetario": "JURO_EXPANSIONISTA",
+    "mecanismo_causal": "Corrida global por liquidez em dólar (VIX > 80, 6 circuit breakers na B3 e choque OPEP+ no petróleo), contida por corte emergencial do Fed a 0% e QE ilimitado."
+  },
+  {
+    "id": "GLOBAL_LIQUIDEZ_ZIRP_SELIC_2_2020_2021",
+    "data_inicio": "2020-05-06",
+    "data_fim": "2021-03-16",
+    "escopos": ["GLOBAL", "BRASIL", "CRIPTO", "METAIS", "TECH_US"],
+    "titulo": "Liquidez Recorde: Fed a 0%, Juros Reais Negativos e Selic a 2,00% (2020–2021)",
+    "regime_monetario": "JURO_EXPANSIONISTA",
+    "mecanismo_causal": "Estímulos fiscais e monetários sincronizados impulsionaram forte expansão de múltiplos em ações, recorde no ouro e ciclo de alta cripto pós-halving de 2020."
+  },
+  {
+    "id": "BR_CHOQUE_INFLACAO_ALTA_SELIC_2_1375",
+    "data_inicio": "2021-03-17",
+    "data_fim": "2022-08-03",
+    "escopos": ["BRASIL", "CAMBIO_BR"],
+    "titulo": "Choque Inflacionário (IPCA > 12%) e Escalada da Selic de 2,00% a 13,75% (2021–2022)",
+    "regime_monetario": "JURO_RESTRITIVO",
+    "mecanismo_causal": "O COPOM antecipou o aperto global elevando a Selic em 1.175 bps, penalizando setores domésticos sensíveis a juros enquanto commodities e bancos sustentaram caixa."
+  },
+  {
+    "id": "CRIPTO_BAN_MINERACAO_CHINA_2021",
+    "data_inicio": "2021-05-10",
+    "data_fim": "2021-07-21",
+    "escopos": ["CRIPTO"],
+    "titulo": "Proibição de Mineração Cripto na China e Liquidação de Alavancagem (Mai/2021)",
+    "regime_monetario": "JURO_EXPANSIONISTA",
+    "mecanismo_causal": "Migração forçada de hashrate da China combinada a excesso de alavancagem em derivativos provocou queda superior a 50% antes da retomada no 2º semestre."
+  },
+  {
+    "id": "GLOBAL_GUERRA_UCRANIA_CHOQUE_ENERGIA_2022",
+    "data_inicio": "2022-02-24",
+    "data_fim": "2022-06-30",
+    "escopos": ["GLOBAL", "PETROLEO", "METAIS", "MINERIO", "BRASIL"],
+    "titulo": "Guerra Rússia-Ucrânia e Choque Global de Energia/Commodities (1S/2022)",
+    "regime_monetario": "JURO_RESTRITIVO",
+    "mecanismo_causal": "Sanções energéticas levaram o Brent acima de US$ 120/barril, favorecendo exportadoras de petróleo/commodities e acelerando a inflação global."
+  },
+  {
+    "id": "US_CICLO_HAWKISH_FED_0_550",
+    "data_inicio": "2022-03-16",
+    "data_fim": "2023-07-26",
+    "escopos": ["GLOBAL", "TECH_US", "CRIPTO", "METAIS"],
+    "titulo": "Aperto Monetário do Fed de 0,25% para 5,50% contra CPI EUA a 9,1% (2022–2023)",
+    "regime_monetario": "JURO_RESTRITIVO",
+    "mecanismo_causal": "Alta acelerada dos juros reais americanos (TIPS 10Y > 2%) e fortalecimento do DXY comprimiram valuations de tecnologia, BDRs e ativos de risco global."
+  },
+  {
+    "id": "CRIPTO_COLAPSO_TERRA_LUNA_3AC_2022",
+    "data_inicio": "2022-05-07",
+    "data_fim": "2022-06-30",
+    "escopos": ["CRIPTO"],
+    "titulo": "Colapso Terra/Luna (UST) e Contágio de Crédito Cripto 3AC/Celsius (Mai–Jun/2022)",
+    "regime_monetario": "JURO_RESTRITIVO",
+    "mecanismo_causal": "Quebra da stablecoin algorítmica UST e insolvência de fundos alavancados coincidiram com aceleração do aperto do Fed (+75 bps)."
+  },
+  {
+    "id": "CRIPTO_QUEBRA_FTX_2022",
+    "data_inicio": "2022-11-05",
+    "data_fim": "2022-11-28",
+    "escopos": ["CRIPTO"],
+    "titulo": "Crise de Solvência e Falência da Exchange FTX (Nov/2022)",
+    "regime_monetario": "JURO_RESTRITIVO",
+    "mecanismo_causal": "Corrida bancária e pedido de Chapter 11 da FTX geraram o fundo de capitulação de liquidez do ciclo cripto sob juros americanos restritivos."
+  },
+  {
+    "id": "US_CRISE_BANCOS_REGIONAIS_SVB_2023",
+    "data_inicio": "2023-03-08",
+    "data_fim": "2023-04-05",
+    "escopos": ["GLOBAL", "METAIS", "CRIPTO", "TECH_US"],
+    "titulo": "Crise dos Bancos Regionais dos EUA (SVB/Signature) e Liquidez BTFP (Mar/2023)",
+    "regime_monetario": "JURO_RESTRITIVO",
+    "mecanismo_causal": "Perdas de marcação a mercado em Treasuries quebraram bancos regionais; a linha emergencial BTFP do Fed desencadeou forte busca por ouro e Bitcoin."
+  },
+  {
+    "id": "US_TREASURY_10Y_5PCT_HIGHER_FOR_LONGER_2023",
+    "data_inicio": "2023-08-01",
+    "data_fim": "2023-10-31",
+    "escopos": ["GLOBAL", "BRASIL", "TECH_US", "METAIS"],
+    "titulo": "Estresse na Curva Longa Americana — US10Y a 5,00% 'Higher for Longer' (Ago–Out/2023)",
+    "regime_monetario": "JURO_RESTRITIVO",
+    "mecanismo_causal": "Abertura abrupta dos Treasuries de 10 anos até 5,0% drenou fluxo de mercados emergentes e pressionou ações antes do alívio inflacionário do 4T/2023."
+  },
+  {
+    "id": "CRIPTO_ETFS_SPOT_BTC_SEC_HALVING_2024",
+    "data_inicio": "2024-01-10",
+    "data_fim": "2024-03-25",
+    "escopos": ["CRIPTO"],
+    "titulo": "Aprovação dos ETFs Spot de Bitcoin nos EUA (SEC) e Pré-Halving (1T/2024)",
+    "regime_monetario": "JURO_RESTRITIVO",
+    "mecanismo_causal": "Entrada institucional bilionária via ETFs à vista nos EUA absorveu oferta líquida antes do 4º halving do Bitcoin, mesmo com Fed Funds em 5,33%."
+  },
+  {
+    "id": "DIVERGENCIA_MONETARIA_FED_CORTE_COPOM_ALTA_2024_2025",
+    "data_inicio": "2024-09-18",
+    "data_fim": "2025-06-30",
+    "escopos": ["BRASIL", "CAMBIO_BR", "GLOBAL"],
+    "titulo": "Divergência Monetária: Cortes do Fed vs. Reabertura de Alta da Selic e Risco Fiscal BR (2024–2025)",
+    "regime_monetario": "JURO_RESTRITIVO",
+    "mecanismo_causal": "Enquanto o Fed iniciou distensão monetária nos EUA, a desancoragem fiscal/inflacionária no Brasil levou o dólar acima de R$ 6,00 e forçou novo ciclo de alta da Selic."
+  }
+]

@@ -29,6 +29,14 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from macro_engine import (
+    CACHE_MACRO_PATH,
+    MACRO_FEATURE_NAMES,
+    PainelMacro10Anos,
+    _desserializar_painel,
+    extrair_vetor_features_macro_asof,
+)
+
 try:
     import xgboost as xgb
 
@@ -51,10 +59,12 @@ except Exception:  # pragma: no cover
 
 logger = logging.getLogger("RoboMagnataXGB")
 
-FEATURE_SCHEMA_VERSION = "xgb-quant-v1.0"
+FEATURE_SCHEMA_VERSION = "xgb-quant-v2.0"
 MIN_WARMUP_BARS = 205
+MIN_OOS_ROC_AUC = 0.510
+TIMEFRAMES_COMPATIVEIS_MODELO_DIARIO: Tuple[str, ...] = ("4h", "1d", "1w")
 
-FEATURE_NAMES: Tuple[str, ...] = (
+TECHNICAL_FEATURE_NAMES: Tuple[str, ...] = (
     "ret_1_atr",
     "ret_3_atr",
     "ret_5_atr",
@@ -78,6 +88,8 @@ FEATURE_NAMES: Tuple[str, ...] = (
     "pos_canal_45",
 )
 
+FEATURE_NAMES: Tuple[str, ...] = TECHNICAL_FEATURE_NAMES + MACRO_FEATURE_NAMES
+
 LABELS_FEATURES_PT: Dict[str, str] = {
     "ret_1_atr": "Impulso 1 barra/ATR",
     "ret_3_atr": "Retorno 3 barras/ATR",
@@ -100,6 +112,14 @@ LABELS_FEATURES_PT: Dict[str, str] = {
     "atr_pct_close": "Regime de Volatilidade ATR%",
     "vol_rel_20": "Volume Relativo 20p",
     "pos_canal_45": "Posição no Canal 45p",
+    "macro_impulso_selic_63d": "Impulso Ciclo Selic 63d",
+    "macro_aceleracao_ipca_6m": "Tendência IPCA 6m",
+    "macro_choque_us10y_20d_z": "Choque Treasury 10Y 20d",
+    "macro_inclinacao_curva_20d": "Inclinação Curva US 10Y-2Y",
+    "macro_impulso_fed_63d": "Impulso Ciclo Fed 63d",
+    "macro_vix_zscore_60d": "Estresse Global VIX (Z)",
+    "macro_dxy_ret_20d_z": "Pressão Dólar DXY 20d",
+    "cross_alpha_bench_20d": "Alpha vs Benchmark 20d",
 }
 
 DURACAO_INTERVALO_SEGUNDOS: Dict[str, int] = {
@@ -331,14 +351,19 @@ def calc_adx_wilder_serie_causal(
 # ==============================================================================
 def extrair_matriz_features_causais(
     velas_fechadas: Sequence[Tuple[float, float, float, float, float, float]],
+    painel_macro: Optional[PainelMacro10Anos] = None,
+    screener: str = "brazil",
+    simbolo: str = "",
+    duracao_vela_s: float = 86400.0,
 ) -> np.ndarray:
-    """Extrai matriz `(N, 21)` estritamente causal: a linha `t` depende SOMENTE de `velas_fechadas[0..t]`."""
+    """Extrai matriz `(N, 29)` estritamente causal: a linha `t` depende SOMENTE de dados conhecidos até o fechamento de `t`."""
     n = len(velas_fechadas)
     n_feat = len(FEATURE_NAMES)
     X = np.full((n, n_feat), np.nan, dtype=np.float32)
     if n < 25:
         return X
 
+    tss_open = [float(v[0]) for v in velas_fechadas]
     opens = [float(v[1]) for v in velas_fechadas]
     highs = [float(v[2]) for v in velas_fechadas]
     lows = [float(v[3]) for v in velas_fechadas]
@@ -388,6 +413,17 @@ def extrair_matriz_features_causais(
         pavio_inf = min(o_t, c_t) - l_t
         pavio_sup = h_t - max(o_t, c_t)
 
+        ts_close_t = (tss_open[t] + duracao_vela_s) if tss_open[t] > 86400.0 else 0.0
+        feats_macro = extrair_vetor_features_macro_asof(
+            painel=painel_macro,
+            ts_vela_fechada=ts_close_t,
+            close_t=c_t,
+            close_t_20=closes[t - 20],
+            atr_t=atr_t,
+            screener=screener,
+            simbolo=simbolo,
+        )
+
         linha = (
             (c_t - closes[t - 1]) / atr_t,
             (c_t - closes[t - 3]) / (atr_t * sqrt3),
@@ -410,7 +446,7 @@ def extrair_matriz_features_causais(
             atr_t / max(c_t, 1e-9),
             vol_rel,
             (c_t - min_45) / max(max_45 - min_45, atr_t, 1e-9),
-        )
+        ) + feats_macro
         X[t, :] = [np.nan if (math.isnan(val) or math.isinf(val)) else val for val in linha]
 
     return X
@@ -419,15 +455,25 @@ def extrair_matriz_features_causais(
 def extrair_vetor_features_fechadas(
     velas_fechadas: Sequence[Tuple[float, float, float, float, float, float]],
     idx_t: Optional[int] = None,
+    painel_macro: Optional[PainelMacro10Anos] = None,
+    screener: str = "brazil",
+    simbolo: str = "",
+    duracao_vela_s: float = 86400.0,
 ) -> np.ndarray:
-    """Extrai o vetor `(1, 21)` na barra fechada `idx_t` truncando fisicamente o futuro `> idx_t`."""
+    """Extrai o vetor `(1, 29)` na barra fechada `idx_t` truncando fisicamente o futuro `> idx_t`."""
     if not velas_fechadas:
         return np.full((1, len(FEATURE_NAMES)), np.nan, dtype=np.float32)
     t_alvo = (len(velas_fechadas) - 1) if idx_t is None else int(idx_t)
     if t_alvo < 20 or t_alvo >= len(velas_fechadas):
         return np.full((1, len(FEATURE_NAMES)), np.nan, dtype=np.float32)
     recorte_causal = velas_fechadas[: t_alvo + 1]
-    mat = extrair_matriz_features_causais(recorte_causal)
+    mat = extrair_matriz_features_causais(
+        recorte_causal,
+        painel_macro=painel_macro,
+        screener=screener,
+        simbolo=simbolo,
+        duracao_vela_s=duracao_vela_s,
+    )
     return mat[-1:, :].copy()
 
 
@@ -560,6 +606,10 @@ def rotular_triple_barrier_causal(
     rr_alvo: float = 1.5,
     custo_r: float = 0.06,
     warmup_bars: int = MIN_WARMUP_BARS,
+    painel_macro: Optional[PainelMacro10Anos] = None,
+    screener: str = "brazil",
+    simbolo: str = "",
+    intervalo: str = "1d",
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Constrói `(X_valid, y_bin, ret_liquido_r, timestamps)` sem vazamento para uma série OHLCV fechada."""
     n = len(velas_fechadas)
@@ -572,7 +622,13 @@ def rotular_triple_barrier_causal(
             np.empty((0,), dtype=np.float64),
         )
 
-    X_full = extrair_matriz_features_causais(velas_fechadas)
+    X_full = extrair_matriz_features_causais(
+        velas_fechadas,
+        painel_macro=painel_macro,
+        screener=screener,
+        simbolo=simbolo,
+        duracao_vela_s=float(duracao_intervalo_segundos(intervalo)),
+    )
     opens = [float(v[1]) for v in velas_fechadas]
     highs = [float(v[2]) for v in velas_fechadas]
     lows = [float(v[3]) for v in velas_fechadas]
@@ -730,6 +786,16 @@ def treinar_e_serializar_modelo_xgb(
     if not splits:
         raise ValueError(f"Amostras insuficientes ({len(ts_ord)}) para Purged Walk-Forward em {modelo_id}.")
 
+    # Restrição de interação estrutural (`interaction_constraints`):
+    # Cada feature técnica e `cross_alpha_bench_20d` interage livremente entre si e com NO MÁXIMO
+    # 1 variável de regime macro compartilhada por caminho da árvore. Isso proíbe matematicamente
+    # subárvores puras `Macro_A x Macro_B x Macro_C` que funcionariam como filtro de data no painel.
+    idxs_ativos = [
+        i for i, fn in enumerate(FEATURE_NAMES) if (fn in TECHNICAL_FEATURE_NAMES or fn == "cross_alpha_bench_20d")
+    ]
+    idxs_macro_compartilhadas = [i for i in range(len(FEATURE_NAMES)) if i not in idxs_ativos]
+    grupos_interacao = [idxs_ativos + [m_idx] for m_idx in idxs_macro_compartilhadas] or [idxs_ativos]
+
     params_xgb: Dict[str, Any] = {
         "objective": "binary:logistic",
         "eval_metric": "logloss",
@@ -737,14 +803,20 @@ def treinar_e_serializar_modelo_xgb(
         "min_child_weight": 25,
         "subsample": 0.72,
         "colsample_bytree": 0.72,
+        "colsample_bynode": 0.65,
         "learning_rate": 0.035,
         "reg_lambda": 5.0,
         "reg_alpha": 1.0,
         "gamma": 0.15,
+        "interaction_constraints": json.dumps(grupos_interacao),
         "tree_method": "hist",
         "seed": 42,
         "nthread": 2,
     }
+    pesos_colunas = np.asarray(
+        [1.0 if i in idxs_ativos else 0.20 for i in range(len(FEATURE_NAMES))],
+        dtype=np.float32,
+    )
 
     margens_oos_list: List[np.ndarray] = []
     y_oos_list: List[np.ndarray] = []
@@ -756,10 +828,16 @@ def treinar_e_serializar_modelo_xgb(
         pos = float(np.sum(y_tr == 1))
         neg = float(np.sum(y_tr == 0))
         params_fold = dict(params_xgb)
+        params_fold["min_child_weight"] = max(25, min(280, int(len(idx_tr) * 0.012)))
         # Usa a taxa base empírica real do treino como prior (evita distorcer logloss no early stopping)
         params_fold["base_score"] = round(max(0.15, min(0.85, pos / max(pos + neg, 1.0))), 4)
 
-        dtrain = xgb.DMatrix(X_ord[idx_tr], label=y_tr, feature_names=list(FEATURE_NAMES))
+        dtrain = xgb.DMatrix(
+            X_ord[idx_tr],
+            label=y_tr,
+            feature_names=list(FEATURE_NAMES),
+            feature_weights=pesos_colunas,
+        )
         dval = xgb.DMatrix(X_ord[idx_va], label=y_ord[idx_va], feature_names=list(FEATURE_NAMES))
 
         bst_fold = xgb.train(
@@ -806,9 +884,15 @@ def treinar_e_serializar_modelo_xgb(
     pos_f = float(np.sum(y_ord[idx_tr_fin] == 1))
     neg_f = float(np.sum(y_ord[idx_tr_fin] == 0))
     params_fin = dict(params_xgb)
+    params_fin["min_child_weight"] = max(25, min(280, int(len(idx_tr_fin) * 0.012)))
     params_fin["base_score"] = round(max(0.15, min(0.85, pos_f / max(pos_f + neg_f, 1.0))), 4)
 
-    dtr_fin = xgb.DMatrix(X_ord[idx_tr_fin], label=y_ord[idx_tr_fin], feature_names=list(FEATURE_NAMES))
+    dtr_fin = xgb.DMatrix(
+        X_ord[idx_tr_fin],
+        label=y_ord[idx_tr_fin],
+        feature_names=list(FEATURE_NAMES),
+        feature_weights=pesos_colunas,
+    )
     if len(idx_va_fin) >= 30:
         dva_fin = xgb.DMatrix(X_ord[idx_va_fin], label=y_ord[idx_va_fin], feature_names=list(FEATURE_NAMES))
         bst_final = xgb.train(
@@ -859,6 +943,7 @@ def treinar_e_serializar_modelo_xgb(
         "oos_avg_win_net_r": round(avg_win_r, 4),
         "oos_avg_loss_net_r": round(avg_loss_r, 4),
         "oos_top_quartile_ev_r": round(ev_top_q, 4),
+        "qualidade_oos_aprovada": bool(auc_oos >= MIN_OOS_ROC_AUC),
         "top_features_gain": top_gain,
         "trained_until_utc": dt.datetime.fromtimestamp(float(ts_ord[-1]), tz=dt.timezone.utc).isoformat(),
         "created_at_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
@@ -874,12 +959,15 @@ def treinar_e_serializar_modelo_xgb(
 def resolver_modelo_id(screener: str, simbolo: str, direcao: str) -> str:
     dir_tag = "long" if direcao.strip().upper() == "COMPRA" else "short"
     scr = (screener or "").strip().lower()
-    if scr == "crypto":
+    sim = (simbolo or "").strip().upper()
+    if scr == "crypto" or sim.endswith("USDT"):
         seg = "cripto"
-    elif scr == "brazil" and not simbolo.upper().endswith("34"):
+    elif sim.endswith("34") or sim in ("IVVB11", "SPXI11", "NASD11"):
+        seg = "bdrs"
+    elif scr == "brazil":
         seg = "b3"
     else:
-        seg = "global"
+        seg = "fx_metais"
     return f"xgb_{seg}_{dir_tag}"
 
 
@@ -924,9 +1012,21 @@ def prever_probabilidade_xgboost(
     direcao: str,
     agora_utc_ts: Optional[float] = None,
     models_dir: Path = MODELS_DIR_DEFAULT,
+    painel_macro: Optional[PainelMacro10Anos] = None,
 ) -> PredicaoXGBoostReal:
     """Executa inferência real `Booster.predict` + Platt OOS + TreeSHAP exclusivamente em velas fechadas."""
-    velas_fechadas, _ = separar_velas_fechadas(velas, intervalo=intervalo, agora_utc_ts=agora_utc_ts)
+    tf_norm = (intervalo or "1d").strip().lower()
+    if tf_norm not in TIMEFRAMES_COMPATIVEIS_MODELO_DIARIO:
+        return PredicaoXGBoostReal(
+            disponivel=False,
+            prob_vitoria_calibrada=0.0,
+            prob_alta_pct=50.0,
+            sinal_label=f"INTRADIÁRIO {tf_norm.upper()} (BACKTEST EMPÍRICO DO TF)",
+            fator_chave_shap="Modelo 1D bloqueado em timeframe curto",
+            modelo_id="bloqueado_tf_curto",
+        )
+
+    velas_fechadas, _ = separar_velas_fechadas(velas, intervalo=tf_norm, agora_utc_ts=agora_utc_ts)
     if len(velas_fechadas) < 55:
         return PredicaoXGBoostReal(
             disponivel=False,
@@ -939,13 +1039,34 @@ def prever_probabilidade_xgboost(
 
     dir_norm = "COMPRA" if direcao.strip().upper() == "COMPRA" else "VENDA"
     modelo_id = resolver_modelo_id(screener, simbolo, dir_norm)
+    modelo_fb = f"xgb_geral_{'long' if dir_norm == 'COMPRA' else 'short'}"
     carregado = carregar_modelo_serializado(modelo_id, models_dir=models_dir)
+
     if carregado is None:
-        # Tenta fallback para modelo multi-ativo geral da mesma direção se existir
-        modelo_fb = f"xgb_geral_{'long' if dir_norm == 'COMPRA' else 'short'}"
         carregado = carregar_modelo_serializado(modelo_fb, models_dir=models_dir)
         if carregado is not None:
             modelo_id = modelo_fb
+    else:
+        # Gate de qualidade Out-of-Sample: se o modelo especializado tiver amostra de produção
+        # (>= 650) e ROC-AUC OOS abaixo do limiar mínimo, tenta fallback geral ou coloca em quarentena.
+        _, meta_esp = carregado
+        auc_esp = float(meta_esp.get("oos_roc_auc", 0.5))
+        n_oos_esp = int(meta_esp.get("oos_samples", 0))
+        if n_oos_esp >= 650 and auc_esp < MIN_OOS_ROC_AUC:
+            carregado_fb = carregar_modelo_serializado(modelo_fb, models_dir=models_dir)
+            if carregado_fb is not None and float(carregado_fb[1].get("oos_roc_auc", 0.5)) >= max(MIN_OOS_ROC_AUC, auc_esp):
+                carregado = carregado_fb
+                modelo_id = modelo_fb
+            else:
+                return PredicaoXGBoostReal(
+                    disponivel=False,
+                    prob_vitoria_calibrada=0.0,
+                    prob_alta_pct=50.0,
+                    sinal_label="MODELO EM QUARENTENA OOS (BACKTEST 10A)",
+                    fator_chave_shap=f"OOS AUC {auc_esp:.3f} < {MIN_OOS_ROC_AUC:.3f}",
+                    modelo_id=modelo_id,
+                    oos_roc_auc=auc_esp,
+                )
 
     if carregado is None:
         return PredicaoXGBoostReal(
@@ -958,7 +1079,17 @@ def prever_probabilidade_xgboost(
         )
 
     bst, meta = carregado
-    X_t = extrair_vetor_features_fechadas(velas_fechadas)
+    painel_efetivo = painel_macro
+    if painel_efetivo is None and velas_fechadas[-1][0] > 86400.0:
+        painel_efetivo = _desserializar_painel(CACHE_MACRO_PATH, ignorar_ttl=True)
+
+    X_t = extrair_vetor_features_fechadas(
+        velas_fechadas,
+        painel_macro=painel_efetivo,
+        screener=screener,
+        simbolo=simbolo,
+        duracao_vela_s=float(duracao_intervalo_segundos(tf_norm)),
+    )
     if X_t.shape != (1, len(FEATURE_NAMES)):
         raise RuntimeError("Quebra de paridade na dimensão do vetor de inferência XGBoost.")
 

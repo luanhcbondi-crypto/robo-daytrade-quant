@@ -1,10 +1,12 @@
-"""Script Reproduzível de Treinamento Purged Walk-Forward para os Modelos XGBoost Reais.
+"""Script Reproduzível de Treinamento Purged Walk-Forward XGBoost v2.0 (29 Features Técnicas + Macro 10Y).
 
-Coleta 10 anos de velas reais OHLCV (B3, Cripto e Global/Macro), remove qualquer candle
-em formação (`separar_velas_fechadas`), gera features estacionárias causais e rótulos
-Triple-Barrier líquidos de custos/gaps, valida via Purged & Embargoed Walk-Forward (5 folds
-cronológicos sem shuffle), calibra probabilidades Out-of-Sample (Platt Scaling) e salva os
-artefatos binários nativos `.ubj` + manifestos `.meta.json` em `models/`.
+Fluxo completo sem vazamento temporal:
+1. Atualiza e persiste o painel macroeconômico Point-in-Time de 10+ anos (`BCB SGS` Selic/IPCA c/ lag +15d,
+   `FRED` Fed Funds/Treasuries/TIPS/CPI c/ lag +15d, `VIX`, `DXY` e Benchmarks).
+2. Coleta 10 anos de velas diárias ajustadas por proventos (`adjclose` na B3), descarta velas abertas
+   (`separar_velas_fechadas`) e extrai as 29 features causais + rótulos Triple-Barrier líquidos de custos e gaps.
+3. Treina 4 domínios homogêneos (`b3`, `cripto`, `bdrs`, `fx_metais`) + fallback `geral` nas direções
+   `COMPRA` e `VENDA` (10 artefatos `.ubj` + `.meta.json`), removendo artefatos legados `xgb_global_*`.
 """
 
 from __future__ import annotations
@@ -24,7 +26,9 @@ from bot_daytrade import (
     AtivoMonitorado,
     obter_historico_10_anos,
 )
+from macro_engine import PainelMacro10Anos, carregar_painel_macro_10_anos
 from quant_xgboost import (
+    FEATURE_NAMES,
     MODELS_DIR_DEFAULT,
     rotular_triple_barrier_causal,
     separar_velas_fechadas,
@@ -36,12 +40,43 @@ logging.basicConfig(
     format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S",
 )
-logger = logging.getLogger("TreinoXGBWalkForward")
+logger = logging.getLogger("TreinoXGBWalkForwardV2")
+
+# Carteiras especializadas para evitar mistura de dinâmicas opostas no mesmo Booster
+ATIVOS_TREINO_BDRS: Tuple[AtivoMonitorado, ...] = tuple(
+    [a for a in CARTEIRA_SWING_GLOBAL_MACRO if a.simbolo.endswith("34") or a.simbolo == "IVVB11"]
+    + [
+        AtivoMonitorado("NFLX34", "BMFBOVESPA", "brazil", "R$", 2, False),
+        AtivoMonitorado("MELI34", "BMFBOVESPA", "brazil", "R$", 2, False),
+        AtivoMonitorado("BERK34", "BMFBOVESPA", "brazil", "R$", 2, False),
+        AtivoMonitorado("DISB34", "BMFBOVESPA", "brazil", "R$", 2, False),
+    ]
+)
+
+ATIVOS_TREINO_FX_METAIS: Tuple[AtivoMonitorado, ...] = (
+    AtivoMonitorado("XAUUSD", "OANDA", "cfd", "US$", 2, False),
+    AtivoMonitorado("XAGUSD", "OANDA", "cfd", "US$", 3, False),
+    AtivoMonitorado("USDBRL", "FX_IDC", "forex", "R$", 4, False),
+    AtivoMonitorado("EURUSD", "FX_IDC", "forex", "US$", 4, False),
+    AtivoMonitorado("GBPUSD", "FX_IDC", "forex", "US$", 4, False),
+    AtivoMonitorado("USDJPY", "FX_IDC", "forex", "JPY", 3, False),
+    AtivoMonitorado("AUDUSD", "FX_IDC", "forex", "US$", 4, False),
+    AtivoMonitorado("USDCAD", "FX_IDC", "forex", "CAD", 4, False),
+)
+
+ATIVOS_TREINO_B3: Tuple[AtivoMonitorado, ...] = tuple(
+    [a for a in CARTEIRA_SWING_B3 if a.simbolo != "JBSS3"][:18]
+    + [
+        AtivoMonitorado("IBOV", "BMFBOVESPA", "brazil", "pts", 0, False),
+        AtivoMonitorado("BOVA11", "BMFBOVESPA", "brazil", "R$", 2, False),
+    ]
+)
 
 
 def coletar_dataset_segmento(
     ativos: Sequence[AtivoMonitorado],
     direcao: str,
+    painel_macro: PainelMacro10Anos,
     horizonte_bars: int = 12,
     mult_atr_stop: float = 1.8,
     rr_alvo: float = 1.5,
@@ -67,6 +102,10 @@ def coletar_dataset_segmento(
             mult_atr_stop=mult_atr_stop,
             rr_alvo=rr_alvo,
             custo_r=custo_r,
+            painel_macro=painel_macro,
+            screener=ativo.screener,
+            simbolo=ativo.simbolo,
+            intervalo="1d",
         )
         if len(y_a) >= 40:
             xs_all.append(X_a)
@@ -77,7 +116,7 @@ def coletar_dataset_segmento(
 
     if not xs_all:
         return (
-            np.empty((0, 21), dtype=np.float32),
+            np.empty((0, len(FEATURE_NAMES)), dtype=np.float32),
             np.empty((0,), dtype=np.int32),
             np.empty((0,), dtype=np.float32),
             np.empty((0,), dtype=np.float64),
@@ -93,11 +132,36 @@ def coletar_dataset_segmento(
     )
 
 
-def executar_treinamento_completo(models_dir: Path = MODELS_DIR_DEFAULT) -> Dict[str, Dict[str, object]]:
+def _limpar_artefatos_legados(models_dir: Path) -> None:
+    for legado in ("xgb_global_long.ubj", "xgb_global_long.meta.json", "xgb_global_short.ubj", "xgb_global_short.meta.json"):
+        p = models_dir / legado
+        if p.exists():
+            p.unlink()
+            logger.info("Artefato legado removido: %s", p.name)
+
+
+def executar_treinamento_completo(
+    models_dir: Path = MODELS_DIR_DEFAULT,
+    forcar_atualizacao_macro: bool = False,
+) -> Dict[str, Dict[str, object]]:
+    painel_macro = carregar_painel_macro_10_anos(forcar_atualizacao=forcar_atualizacao_macro)
+    logger.info(
+        "Painel Macro 10Y carregado: Selic=%d obs | IPCA12m=%d obs | Fed=%d obs | US10Y=%d obs | VIX=%d obs | DXY=%d obs",
+        len(painel_macro.selic_diaria),
+        len(painel_macro.ipca_12m_divulgado),
+        len(painel_macro.fed_funds),
+        len(painel_macro.us10y),
+        len(painel_macro.vix),
+        len(painel_macro.dxy),
+    )
+
+    _limpar_artefatos_legados(models_dir)
+
     segmentos: Tuple[Tuple[str, Sequence[AtivoMonitorado], float, float], ...] = (
-        ("b3", CARTEIRA_SWING_B3[:16], 0.06, 0.09),
-        ("cripto", CARTEIRA_SWING_CRIPTO[:11], 0.07, 0.07),
-        ("global", CARTEIRA_SWING_GLOBAL_MACRO[:12], 0.06, 0.06),
+        ("b3", ATIVOS_TREINO_B3, 0.06, 0.09),
+        ("cripto", CARTEIRA_SWING_CRIPTO[:12], 0.07, 0.07),
+        ("bdrs", ATIVOS_TREINO_BDRS, 0.06, 0.08),
+        ("fx_metais", ATIVOS_TREINO_FX_METAIS, 0.05, 0.05),
     )
 
     relatorio: Dict[str, Dict[str, object]] = {}
@@ -112,19 +176,18 @@ def executar_treinamento_completo(models_dir: Path = MODELS_DIR_DEFAULT) -> Dict
             ("VENDA", "short", custo_short),
         ):
             modelo_id = f"xgb_{nome_seg}_{tag_dir}"
-            logger.info("Coletando 10 anos de velas fechadas para %s (%s)...", modelo_id, direcao)
+            logger.info("Coletando 10 anos de velas fechadas + macro para %s (%s)...", modelo_id, direcao)
             X_s, y_s, r_s, ts_s, ativos_ok = coletar_dataset_segmento(
                 ativos=carteira,
                 direcao=direcao,
+                painel_macro=painel_macro,
                 horizonte_bars=12,
                 mult_atr_stop=1.8,
                 rr_alvo=1.5,
                 custo_r=custo,
             )
             if len(y_s) < 200:
-                raise RuntimeError(
-                    f"Dataset insuficiente para {modelo_id}: apenas {len(y_s)} amostras coletadas."
-                )
+                raise RuntimeError(f"Dataset insuficiente para {modelo_id}: apenas {len(y_s)} amostras coletadas.")
 
             pool_geral[direcao].append((X_s, y_s, r_s, ts_s))
             meta = treinar_e_serializar_modelo_xgb(
@@ -142,12 +205,16 @@ def executar_treinamento_completo(models_dir: Path = MODELS_DIR_DEFAULT) -> Dict
                 models_dir=models_dir,
             )
             meta["ativos_treinados"] = ativos_ok
+            (models_dir / f"{modelo_id}.meta.json").write_text(
+                __import__("json").dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
             relatorio[modelo_id] = meta
             logger.info(
-                "Modelo %s salvo | Amostras OOS=%d | ROC-AUC=%.4f | Brier=%.4f | EV Top25%%=%+.3fR | Árvores=%d",
+                "Modelo %s salvo | Amostras OOS=%d | ROC-AUC=%.4f (Aprovado=%s) | Brier=%.4f | EV Top25%%=%+.3fR | Árvores=%d",
                 modelo_id,
                 meta["oos_samples"],
                 meta["oos_roc_auc"],
+                meta["qualidade_oos_aprovada"],
                 meta["oos_brier_score"],
                 meta["oos_top_quartile_ev_r"],
                 meta["num_trees"],
@@ -177,10 +244,11 @@ def executar_treinamento_completo(models_dir: Path = MODELS_DIR_DEFAULT) -> Dict
             )
             relatorio[modelo_id] = meta_g
             logger.info(
-                "Modelo Global Fallback %s salvo | Amostras OOS=%d | ROC-AUC=%.4f | Brier=%.4f",
+                "Modelo Global Fallback %s salvo | Amostras OOS=%d | ROC-AUC=%.4f (Aprovado=%s) | Brier=%.4f",
                 modelo_id,
                 meta_g["oos_samples"],
                 meta_g["oos_roc_auc"],
+                meta_g["qualidade_oos_aprovada"],
                 meta_g["oos_brier_score"],
             )
 
@@ -188,7 +256,7 @@ def executar_treinamento_completo(models_dir: Path = MODELS_DIR_DEFAULT) -> Dict
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Treinamento Purged Walk-Forward XGBoost (10 Anos Reais)")
+    parser = argparse.ArgumentParser(description="Treinamento Purged Walk-Forward XGBoost v2.0 (10 Anos + Macro)")
     parser.add_argument(
         "--models-dir",
         type=Path,

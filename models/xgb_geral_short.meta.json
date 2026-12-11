@@ -1,6 +1,6 @@
 {
   "modelo_id": "xgb_geral_short",
-  "feature_schema_version": "xgb-quant-v1.0",
+  "feature_schema_version": "xgb-quant-v2.0",
   "feature_names": [
     "ret_1_atr",
     "ret_3_atr",
@@ -22,7 +22,15 @@
     "wick_asymmetry",
     "atr_pct_close",
     "vol_rel_20",
-    "pos_canal_45"
+    "pos_canal_45",
+    "macro_impulso_selic_63d",
+    "macro_aceleracao_ipca_6m",
+    "macro_choque_us10y_20d_z",
+    "macro_inclinacao_curva_20d",
+    "macro_impulso_fed_63d",
+    "macro_vix_zscore_60d",
+    "macro_dxy_ret_20d_z",
+    "cross_alpha_bench_20d"
   ],
   "direcao": "VENDA",
   "intervalo_base": "1d",
@@ -30,44 +38,45 @@
   "rr_alvo": 1.5,
   "mult_atr_stop": 1.8,
   "custo_r": 0.07,
-  "num_trees": 69,
-  "platt_a": 0.514543,
-  "platt_b": -0.083708,
-  "oos_samples": 57695,
+  "num_trees": 16,
+  "platt_a": 0.452067,
+  "platt_b": -0.122142,
+  "oos_samples": 75817,
   "oos_folds": 5,
-  "oos_base_win_rate": 0.4238,
-  "oos_roc_auc": 0.516,
-  "oos_brier_score": 0.2439,
-  "oos_logloss": 0.681,
-  "oos_avg_win_net_r": 0.9507,
-  "oos_avg_loss_net_r": 0.9033,
-  "oos_top_quartile_ev_r": -0.0897,
+  "oos_base_win_rate": 0.4218,
+  "oos_roc_auc": 0.51,
+  "oos_brier_score": 0.2438,
+  "oos_logloss": 0.6807,
+  "oos_avg_win_net_r": 0.9408,
+  "oos_avg_loss_net_r": 0.903,
+  "oos_top_quartile_ev_r": -0.1156,
+  "qualidade_oos_aprovada": true,
   "top_features_gain": [
     [
-      "dist_ema21_atr",
-      68.65432739257812
+      "macro_impulso_fed_63d",
+      113.00906372070312
     ],
     [
-      "rsi_14",
-      44.51667022705078
-    ],
-    [
-      "pos_canal_45",
-      42.476707458496094
+      "macro_impulso_selic_63d",
+      98.71310424804688
     ],
     [
       "spread_ema9_21_atr",
-      34.923255920410156
+      93.77183532714844
     ],
     [
-      "dist_ema9_atr",
-      34.36678695678711
+      "dist_sma50_atr",
+      82.49481964111328
     ],
     [
-      "spread_ema21_sma200_atr",
-      33.238739013671875
+      "pos_canal_45",
+      78.27085876464844
+    ],
+    [
+      "ret_20_atr",
+      74.52207946777344
     ]
   ],
-  "trained_until_utc": "2026-11-26T00:00:00+00:00",
-  "created_at_utc": "2026-12-10T22:26:49.669544+00:00"
+  "trained_until_utc": "2026-11-27T00:00:00+00:00",
+  "created_at_utc": "2026-12-11T12:11:48.368115+00:00"
 }

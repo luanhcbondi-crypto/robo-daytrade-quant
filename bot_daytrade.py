@@ -52,6 +52,14 @@ except Exception:
     Rectangle = None  # type: ignore[assignment]
     _TEM_MATPLOTLIB = False
 
+from macro_engine import (
+    PainelMacro10Anos,
+    carregar_painel_macro_10_anos,
+    estado_macro_para_dict,
+    formatar_linha_macro_curta,
+    obter_estado_macro_asof,
+)
+from memoria_historica_10a import construir_memoria_causal_10a
 from quant_xgboost import (
     MIN_WARMUP_BARS,
     PredicaoXGBoostReal,
@@ -509,6 +517,15 @@ class ResultadoQuant10Anos:
     modelo_xgb_id: str = ""
     custo_operacional_r: float = 0.06
     unidade_tempo_backtest: str = "anos"
+    regime_monetario_atual: str = "JURO_NEUTRO"
+    ocorrencias_mesmo_regime: int = 0
+    wr_mesmo_regime_pct: float = 0.0
+    ev_mesmo_regime_r: float = 0.0
+    linha_macro_atual: str = ""
+    linha_memoria_10a: str = ""
+    alerta_calendario_macro: str = ""
+    contexto_macro_dict: Dict[str, Any] = field(default_factory=dict)
+    episodios_10a_lista: List[Dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -662,8 +679,8 @@ def _mapear_simbolo_yahoo(ativo: AtivoMonitorado) -> str:
         return "^BVSP"
     if s == "USDBRL":
         return "BRL=X"
-    if s == "EURUSD":
-        return "EURUSD=X"
+    if s == "EURUSD" or (ativo.screener == "forex" and len(s) == 6):
+        return f"{s}=X"
     if s == "XAUUSD":
         return "GC=F"
     if s == "XAGUSD":
@@ -1047,21 +1064,29 @@ def obter_historico_10_anos(
                 res0 = ((resp_yf.json() or {}).get("chart", {}).get("result") or [{}])[0] or {}
                 timestamps = res0.get("timestamp") or []
                 q0 = ((res0.get("indicators", {}).get("quote") or [{}])[0]) or {}
+                adj_list = ((res0.get("indicators", {}).get("adjclose") or [{}])[0] or {}).get("adjclose") or []
                 opens = q0.get("open") or []
                 highs = q0.get("high") or []
                 lows = q0.get("low") or []
                 closes = q0.get("close") or []
                 vols = q0.get("volume") or []
+                usar_adj = (ativo.screener == "brazil") and (len(adj_list) == len(closes))
                 n_pts = min(len(closes), len(opens), len(highs), len(lows))
                 coletadas: List[Tuple[float, float, float, float, float, float]] = []
                 for i in range(n_pts):
-                    c = _num(closes[i])
-                    if c <= 0:
+                    c_raw = _num(closes[i])
+                    if c_raw <= 0:
                         continue
+                    fator_adj = 1.0
+                    if usar_adj and adj_list[i] is not None:
+                        adj_c = _num(adj_list[i])
+                        if adj_c > 0 and 0.02 <= (adj_c / c_raw) <= 20.0:
+                            fator_adj = adj_c / c_raw
+                    c = c_raw * fator_adj
                     ts_i = _num(timestamps[i] if i < len(timestamps) else 0.0)
-                    o = _num(opens[i], c)
-                    h = max(_num(highs[i], c), o, c)
-                    l = min(_num(lows[i], c), o, c)
+                    o = _num(opens[i], c_raw) * fator_adj
+                    h = max(_num(highs[i], c_raw) * fator_adj, o, c)
+                    l = min(_num(lows[i], c_raw) * fator_adj, o, c)
                     v = _num(vols[i] if i < len(vols) else 0.0)
                     coletadas.append((ts_i, o, h, l, c, max(v, 0.0)))
                 if len(coletadas) >= 40:
@@ -2547,6 +2572,15 @@ def analisar_padrao_10_anos(
             periodo_num = round(span_dias, 0)
             unidade_tempo = "dias"
 
+    # Painel Macroeconômico Point-in-Time (BCB SGS + FRED + Cross-Asset 10Y c/ cache local 12h)
+    painel_macro: Optional[PainelMacro10Anos] = None
+    tem_ts_epoch = bool(velas_fechadas and velas_fechadas[-1][0] > 86400.0)
+    if tem_ts_epoch:
+        try:
+            painel_macro = carregar_painel_macro_10_anos(forcar_atualizacao=False)
+        except Exception:
+            painel_macro = None
+
     # Inferência Real XGBoost (.ubj) na série fechada mais profunda disponível
     velas_para_xgb = velas_fechadas if (tf_analise == "1d" and len(velas_fechadas) >= 210) else snap.velas_reais
     pred_xgb = prever_probabilidade_xgboost(
@@ -2555,6 +2589,7 @@ def analisar_padrao_10_anos(
         screener=ativo.screener,
         simbolo=ativo.simbolo,
         direcao=plano.direcao,
+        painel_macro=painel_macro,
     )
     snap.xgb_disponivel = pred_xgb.disponivel
     if pred_xgb.disponivel:
@@ -2563,6 +2598,7 @@ def analisar_padrao_10_anos(
         snap.fator_chave_xgboost = pred_xgb.fator_chave_shap
 
     resultados_r: List[float] = []
+    ts_analogos_exec: List[float] = []
     resultados_pb_r: List[float] = []
     tentativas_pb = 0
     qtd_violinadas = 0
@@ -2648,6 +2684,7 @@ def analisar_padrao_10_anos(
                 continue
             ret_liq, _, violinada = sim_mkt
             resultados_r.append(ret_liq)
+            ts_analogos_exec.append(float(velas_fechadas[idx][0]))
             if violinada:
                 qtd_violinadas += 1
 
@@ -2758,6 +2795,50 @@ def analisar_padrao_10_anos(
     f_kelly_full = max(0.0, (p_win * b_payoff - (1.0 - p_win)) / b_payoff) if (tem_vantagem and ev_r > 0.05) else 0.0
     kelly_seguro = round(min(3.0, 0.25 * f_kelly_full * 100.0), 2) if tem_vantagem else 0.0
 
+    # Contexto Macroeconômico Point-in-Time + Memória Histórica Causal de 10 Anos (Zero Leakage)
+    linha_macro = ""
+    alerta_cal = ""
+    ctx_macro_dict: Dict[str, Any] = {}
+    reg_atual = "JURO_NEUTRO"
+    n_mesmo_reg = 0
+    wr_mesmo_reg = 0.0
+    ev_mesmo_reg = 0.0
+    linha_mem_10a = ""
+    episodios_10a: List[Dict[str, Any]] = []
+
+    if painel_macro is not None and (len(painel_macro.selic_diaria) > 0 or len(painel_macro.vix) > 0):
+        ts_ref_macro = dt.datetime.now(dt.timezone.utc).timestamp()
+        if tem_ts_epoch and (ts_ref_macro - float(velas_fechadas[-1][0])) > (10.0 * 86400.0):
+            ts_ref_macro = float(velas_fechadas[-1][0])
+
+        est_macro = obter_estado_macro_asof(painel_macro, ts_consulta=ts_ref_macro)
+        linha_macro = formatar_linha_macro_curta(est_macro, ativo.screener)
+        ctx_macro_dict = estado_macro_para_dict(est_macro)
+
+        if est_macro.alerta_risco_evento:
+            alerta_cal = f"{est_macro.proximo_evento_monetario} em {est_macro.horas_ate_evento:.0f}h"
+            if kelly_seguro > 0:
+                kelly_seguro = round(kelly_seguro * 0.5, 2)
+            if "Estratégia Dominante" in estrategia_gt and ev_r < 0.25:
+                estrategia_gt = "🟡 ORDEM NO PULLBACK (Defesa Pré-COPOM/FOMC)"
+
+        mem_10a = construir_memoria_causal_10a(
+            velas_fechadas=velas_fechadas,
+            simbolo=ativo.simbolo,
+            screener=ativo.screener,
+            intervalo=tf_analise,
+            painel_macro=painel_macro,
+            ts_analogos=ts_analogos_exec,
+            resultados_r_analogos=resultados_r,
+            ts_limite_max=ts_ref_macro,
+        )
+        reg_atual = mem_10a.regime_monetario_atual
+        n_mesmo_reg = mem_10a.ocorrencias_mesmo_regime
+        wr_mesmo_reg = mem_10a.wr_mesmo_regime_pct
+        ev_mesmo_reg = mem_10a.ev_mesmo_regime_r
+        linha_mem_10a = mem_10a.linha_resumo_curta
+        episodios_10a = mem_10a.episodios_para_dict()
+
     res_quant = ResultadoQuant10Anos(
         nome_padrao=nome_padrao,
         anos_analisados=periodo_num,
@@ -2779,6 +2860,15 @@ def analisar_padrao_10_anos(
         modelo_xgb_id=pred_xgb.modelo_id,
         custo_operacional_r=custo_r,
         unidade_tempo_backtest=unidade_tempo,
+        regime_monetario_atual=reg_atual,
+        ocorrencias_mesmo_regime=n_mesmo_reg,
+        wr_mesmo_regime_pct=wr_mesmo_reg,
+        ev_mesmo_regime_r=ev_mesmo_reg,
+        linha_macro_atual=linha_macro,
+        linha_memoria_10a=linha_mem_10a,
+        alerta_calendario_macro=alerta_cal,
+        contexto_macro_dict=ctx_macro_dict,
+        episodios_10a_lista=episodios_10a,
     )
     snap.quant_10a = res_quant
     return res_quant
@@ -3012,6 +3102,7 @@ def auditar_sinal_com_gemini(
     if not modelos:
         return None
 
+    q_ctx = snap.quant_10a
     payload_ind = {
         "ativo": snap.simbolo,
         "timeframe": snap.intervalo,
@@ -3028,11 +3119,32 @@ def auditar_sinal_com_gemini(
         "fib_500": snap.fib_500,
         "fib_618": snap.fib_618,
         "plano_risco": asdict(plano),
+        "estatistica_10_anos": (
+            {
+                "padrao": q_ctx.nome_padrao,
+                "ocorrencias": q_ctx.ocorrencias_similares,
+                "win_rate_pct": q_ctx.win_rate_pct,
+                "ev_liquido_r": q_ctx.esperanca_matematica_r,
+                "teoria_dos_jogos": q_ctx.estrategia_teoria_jogos,
+                "regime_monetario": q_ctx.regime_monetario_atual,
+                "wr_mesmo_regime_pct": q_ctx.wr_mesmo_regime_pct,
+            }
+            if q_ctx
+            else {}
+        ),
+        "macro_atual": q_ctx.contexto_macro_dict if q_ctx else {},
+        "memoria_historica_10a": (q_ctx.episodios_10a_lista[:2] if q_ctx else []),
     }
     prompt = (
-        f"Audite tecnicamente este setup real:\n{json.dumps(payload_ind, ensure_ascii=False)}\n"
-        "Retorne APENAS JSON com: aprovado (bool), nota_confluencia (0-100), regime_mercado, "
-        "racional_tecnico (2 frases curtas sem citar IA), alerta_risco (1 frase), motivo_veto."
+        f"Audite com rigor institucional (técnico + quantitativo 10 anos + macroeconômico) este setup:\n"
+        f"{json.dumps(payload_ind, ensure_ascii=False)}\n"
+        "REGRAS ESTRITAS:\n"
+        "1. Verifique alinhamento técnico (EMAs, SMA200, RSI, ADX, S/R, Fibonacci), Esperança Matemática líquida e coerência com o regime de juros/liquidez em `macro_atual`.\n"
+        "2. Em VENDA/SHORT, os alvos ficam ABAIXO da entrada e o stop ACIMA da entrada; jamais inverta essa geometria.\n"
+        "3. Se citar precedente histórico ou taxa macroeconômica, use EXCLUSIVAMENTE os números presentes em `macro_atual` e `memoria_historica_10a` (proibido inventar manchetes ou dados externos).\n"
+        "4. Se `alerta_risco_evento` for true (<24h para COPOM/FOMC) ou EV líquido < 0.08R, exija cautela ou vete entrada esticada.\n"
+        "Retorne APENAS JSON válido com: aprovado (bool), nota_confluencia (0-100), regime_mercado, "
+        "racional_tecnico (2 frases curtas sem citar IA/XGBoost), alerta_risco (1 frase objetiva), motivo_veto."
     )
     payload = {
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
@@ -3477,10 +3589,11 @@ def formatar_painel_recomendacoes_html(
     else:
         entrada_txt = f"Pullback Vendedor em <b>{_fmt_preco(plano1.entrada, m, c)}</b> (Res: <b>{_fmt_preco(snap1.resistencia_consolidada_1, m, c)}</b>)"
 
+    bloco_macro1 = f"\n🌐 <b>Macro:</b> {html.escape(q1.linha_macro_atual)}" if q1.linha_macro_atual else ""
     bloco = (
         f"🏆 <b>Melhor Padrão · {html.escape(plano1.modalidade)} ({op_tag})</b>\n"
         f"📊 <b>{html.escape(snap1.simbolo)} ({html.escape(snap1.intervalo.upper())})</b> — <b>{_fmt_preco(snap1.preco_atual, m, c)}</b> ({snap1.variacao_pct:+.2f}%)\n"
-        f"♟️ <b>Teoria dos Jogos:</b> {html.escape(q1.estrategia_teoria_jogos)}\n\n"
+        f"♟️ <b>Teoria dos Jogos:</b> {html.escape(q1.estrategia_teoria_jogos)}{bloco_macro1}\n\n"
         f"🧬 <b>Padrão ({q1.anos_analisados:.1f}{unid_curta}):</b> {html.escape(q1.nome_padrao)} ({q1.ocorrencias_similares}x · Acerto <b>{wr_str}</b>)\n"
         f"📈 <b>Esperança Mat.:</b> <b>{ev_str}/trade</b> · <b>Risco/Retorno:</b> <b>{rr_str}</b>{kelly_txt}\n\n"
         f"🎯 <b>Entrada:</b> {entrada_txt}\n"
@@ -3527,6 +3640,13 @@ def formatar_resposta_analise_chat_html(
     op_label = "COMPRA" if eh_compra else "VENDA/SHORT"
     periodo_lbl = f"{q.anos_analisados:.0f} dias" if q.unidade_tempo_backtest == "dias" else f"{q.anos_analisados:.1f} anos"
 
+    linhas_macro_mem = ""
+    if q.linha_macro_atual:
+        linhas_macro_mem += f"🌐 <b>Macro:</b> {html.escape(q.linha_macro_atual)}\n"
+    if q.linha_memoria_10a:
+        rotulo_mem = "Regime" if q.unidade_tempo_backtest == "dias" else "Memória 10a"
+        linhas_macro_mem += f"🕰️ <b>{rotulo_mem}:</b> {html.escape(q.linha_memoria_10a)}\n"
+
     if "FICAR DE FORA" in q.estrategia_teoria_jogos:
         zona_espera = f"Suporte <b>{sup_1}</b>" if eh_compra else f"Resistência <b>{res_1}</b>"
         return (
@@ -3534,6 +3654,7 @@ def formatar_resposta_analise_chat_html(
             f"♟️ <b>Teoria dos Jogos:</b> {html.escape(q.estrategia_teoria_jogos)}\n\n"
             f"🧬 <b>Padrão ({periodo_lbl}):</b> {html.escape(q.nome_padrao)} ({q.ocorrencias_similares}x · Acerto <b>{wr_str}</b>)\n"
             f"📈 <b>Esperança Matemática:</b> <b>{ev_str}/trade</b> (líquida de custos)\n"
+            f"{linhas_macro_mem}"
             f"⚖️ <b>Estrutura S/R:</b> Sup <b>{sup_1}</b> · Fib 61.8% <b>{f618}</b> · Res <b>{res_1}</b>\n\n"
             f"🛡️ <b>Decisão:</b> Sem entrada operacional agora — aguardar gatilho com vantagem estatística em {zona_espera}."
         )
@@ -3550,7 +3671,8 @@ def formatar_resposta_analise_chat_html(
         f"♟️ <b>Teoria dos Jogos:</b> {html.escape(q.estrategia_teoria_jogos)}\n\n"
         f"🧬 <b>Padrão ({periodo_lbl}):</b> {html.escape(q.nome_padrao)} ({q.ocorrencias_similares}x · Acerto <b>{wr_str}</b>)\n"
         f"📈 <b>Esperança Matemática:</b> <b>{ev_str}/trade</b>\n"
-        f"⚖️ <b>Risco/Retorno:</b> <b>{rr_str}</b>{kelly_txt}\n\n"
+        f"⚖️ <b>Risco/Retorno:</b> <b>{rr_str}</b>{kelly_txt}\n"
+        f"{linhas_macro_mem}\n"
         f"🎯 <b>Entrada ({op_label}):</b> {entrada_linha}\n"
         f"🛑 <b>Stop:</b> <b>{_fmt_preco(plano.stop_loss, m, c)}</b> <i>(-{plano.risco_percentual:.1f}%)</i>\n"
         f"🚀 <b>Alvo 1:</b> <b>{alvo_1_str}</b>  ·  <b>Alvo 2:</b> <b>{alvo_2_str}</b>"
@@ -3572,13 +3694,14 @@ def conversar_como_trader_humano_gemini(
         return None
 
     system_instruction = (
-        "Você é o Estrategista-Chefe do grupo 'Os Magnatas da B3', especialista em Price Action, Fibonacci, "
-        "Suportes/Resistências, Fluxo VWMA e Gestão de Risco para Ações B3, Mini-Índice (WIN), Mini-Dólar (WDO), Cripto (Long/Short) e Ouro.\n"
-        "REGRAS OBRIGATÓRIAS:\n"
-        "1. SEJA 100% FIEL AOS NÚMEROS FORNECIDOS NO CONTEXTO: Use EXATAMENTE os preços de Cotação, Suporte, Resistência, Fibonacci (50% e 61.8%) e Stop do contexto, pois eles estão desenhados no gráfico PNG anexo!\n"
-        "2. HONESTIDADE TÉCNICA TOTAL: Se o ativo estiver LATERAL (ADX < 18) ou ESTICADO NO TOPO, diga claramente 'SEM ENTRADA AGORA — AGUARDAR GATILHO/PULLBACK' e informe o preço exato do suporte/Fibonacci para esperar. Nunca force operação ruim!\n"
-        "3. ZERO TEXTÃO (MÁXIMO 450 A 750 CARACTERES): Direto, técnico e profissional. Use apenas <b> e <i>, sem <code>.\n"
-        "4. PROIBIDO CITAR IA, XGBoost, Gemini ou algoritmo. Termine com 1 pergunta curta."
+        "Você é o Estrategista-Chefe Quantitativo e Macroeconômico do grupo 'Os Magnatas da B3', especialista em Price Action, "
+        "Fibonacci, Suportes/Resistências, Ciclos Monetários (Selic/IPCA, Fed/Treasuries, VIX) e Gestão de Risco para Ações B3, "
+        "Mini-Índice (WIN), Mini-Dólar (WDO), Cripto (Long/Short) e Ouro.\n"
+        "REGRAS OBRIGATÓRIAS E INVIOLÁVEIS:\n"
+        "1. FIDELIDADE NUMÉRICA E GEOMÉTRICA 100%: Use EXATAMENTE os preços de Cotação, Entrada Oficial, Stop Técnico, Alvo 1 Oficial, Alvo 2 Oficial, Suporte, Resistência e Fibonacci do contexto. Em COMPRA/LONG: Stop < Entrada < Alvos. Em VENDA/SHORT: Alvos < Entrada < Stop (jamais chame Resistência de Alvo em operação Short!).\n"
+        "2. SUBORDINAÇÃO À TEORIA DOS JOGOS E EV: Se a Decisão Teoria dos Jogos for 'FICAR DE FORA', diga explicitamente 'SEM ENTRADA AGORA — PROTEGER CAPITAL' e cite o nível exato de Suporte/Resistência para aguardar. Nunca recomende entrada contra EV <= 0.\n"
+        "3. GROUNDING MACROECONÔMICO E HISTÓRICO DE 10 ANOS (ZERO ALUCINAÇÃO): Conecte o cenário técnico ao regime de juros/liquidez e à Memória Histórica Verificada fornecidos no contexto. É PROIBIDO inventar taxas, notícias, datas ou motivos históricos ausentes no bloco de dados.\n"
+        "4. ZERO TEXTÃO (MÁXIMO 450 A 760 CARACTERES): Direto, denso e profissional. Use apenas tags HTML <b> e <i> (sem <code> ou Markdown). Proibido mencionar IA, XGBoost, Gemini ou robô. Termine com 1 pergunta objetiva."
     )
 
     bloco_hist = ""
@@ -4487,6 +4610,70 @@ def _calcular_simulacao_banca_usuario(
     )
 
 
+def _converter_numero_br_ou_us(txt: str) -> Optional[float]:
+    s = (txt or "").strip().rstrip(".,;:!?)")
+    if not s:
+        return None
+    if "," in s and "." in s:
+        if s.rfind(",") > s.rfind("."):
+            s = s.replace(".", "").replace(",", ".")
+        else:
+            s = s.replace(",", "")
+    elif "," in s:
+        partes = s.split(",")
+        if len(partes) == 2 and len(partes[1]) == 3 and len(partes[0]) <= 3:
+            s = s.replace(",", "")
+        else:
+            s = s.replace(",", ".")
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def _validar_fidelidade_resposta_llm(
+    texto_html: str,
+    snap: SnapshotIndicadores,
+    plano: PlanoRisco,
+    q10: Optional[ResultadoQuant10Anos] = None,
+) -> Tuple[bool, str]:
+    """Trava determinística pós-LLM: bloqueia respostas que contradigam a Teoria dos Jogos,
+    invertam alvos em Short ou alterem o preço do Stop Técnico calculado.
+    """
+    if not texto_html or len(texto_html.strip()) < 60:
+        return False, "Resposta LLM vazia ou truncada."
+
+    sem_tags = re.sub(r"<[^>]+>", " ", texto_html).lower()
+    sem_tags = re.sub(r"\s+", " ", sem_tags).strip()
+
+    # 1. Bloqueia recomendação de entrada imediata quando a decisão matemática é FICAR DE FORA
+    if q10 is not None and "FICAR DE FORA" in (q10.estrategia_teoria_jogos or "").upper():
+        for m_ent in re.finditer(
+            r"\b(?:compre\s+agora|comprar\s+agora|entre\s+comprando|venda\s+agora|vender\s+agora|entrar\s+a\s+mercado|entrada\s+imediata)\b",
+            sem_tags,
+        ):
+            prefixo = sem_tags[max(0, m_ent.start() - 28) : m_ent.start()]
+            if not re.search(r"\b(?:n[ãa]o|sem|evite|evitar|jamais|nunca|proibido)\b", prefixo):
+                return False, "LLM sugeriu entrada imediata contra decisão FICAR DE FORA."
+
+    # 2. Bloqueia inversão clássica de chamar Resistência de Alvo em operação de VENDA/SHORT
+    if plano.direcao == "VENDA":
+        if re.search(r"\balvo\s*(?:1|2|final)?\s*(?:em|na|no|:)?\s*resist[êe]ncia\b", sem_tags):
+            return False, "LLM apontou Resistência como Alvo em operação SHORT."
+
+    # 3. Se o LLM citou um valor numérico explícito logo após 'stop', exige fidelidade (tolerância <= 2.5%)
+    for m_st in re.finditer(r"\bstop(?:\s+loss|\s+t[ée]cnico)?[^0-9]{0,24}?(?:r\$|us\$|\$)?\s*([0-9][0-9.,]*)", sem_tags):
+        val_citado = _converter_numero_br_ou_us(m_st.group(1))
+        if val_citado is not None and val_citado > 0 and plano.stop_loss > 0:
+            if snap.preco_atual > 25.0 and val_citado < (snap.preco_atual * 0.25):
+                continue
+            erro_rel = abs(val_citado - plano.stop_loss) / max(plano.stop_loss, 1e-9)
+            if erro_rel > 0.025:
+                return False, f"LLM distorceu Stop Técnico ({val_citado} vs oficial {plano.stop_loss})."
+
+    return True, "OK"
+
+
 def _resumir_ativo_para_conversa(
     snap: SnapshotIndicadores,
     plano: PlanoRisco,
@@ -4497,19 +4684,46 @@ def _resumir_ativo_para_conversa(
     m, c = snap.moeda, snap.casas_decimais
     eh_compra = plano.direcao == "COMPRA"
     vies_curto = "COMPRA / LONG" if eh_compra else "VENDA / SHORT"
+    q = snap.quant_10a
     extra_wdo = f" (Equivalente Mini-Dólar WDO: {snap.preco_atual * 1000:,.0f} pts)".replace(",", ".") if snap.simbolo == "USDBRL" else ""
+    decisao_gt = q.estrategia_teoria_jogos if q else ("ENTRADA CONFIRMADA" if aprovado else status_vies)
+
     resumo = (
         f"Ativo: {snap.simbolo} ({snap.intervalo.upper()} - {plano.modalidade}) | "
         f"Cotação Real Atual: {_fmt_preco(snap.preco_atual, m, c)}{extra_wdo} ({snap.variacao_pct:+.2f}%) | "
-        f"Status do Setup: {'ENTRADA CONFIRMADA' if aprovado else status_vies} (Viés {vies_curto} · Score {snap.score_quant_local}/100) | "
+        f"Direção Analisada: {vies_curto} | Decisão Teoria dos Jogos: {decisao_gt} (Score Técnico {snap.score_quant_local}/100) | "
+        f"Plano Operacional Oficial ({vies_curto}): Entrada Oficial = {_fmt_preco(plano.entrada, m, c)} | "
+        f"Stop Técnico Oficial = {_fmt_preco(plano.stop_loss, m, c)} (-{plano.risco_percentual:.1f}%) | "
+        f"Alvo 1 Oficial = {_fmt_preco(plano.alvo_1, m, c)} | Alvo 2 Oficial = {_fmt_preco(plano.alvo_2, m, c)} (Risco/Retorno 1:{plano.rr_alvo_1:.2f}) | "
+        f"Estrutura S/R do Gráfico: Suporte 1 = {_fmt_preco(snap.suporte_consolidado_1, m, c)} ({snap.toques_suporte}x testado) | "
+        f"Suporte 2 = {_fmt_preco(snap.suporte_consolidado_2, m, c)} | "
+        f"Resistência 1 = {_fmt_preco(snap.resistencia_consolidada_1, m, c)} | "
+        f"Resistência 2 = {_fmt_preco(snap.resistencia_consolidada_2, m, c)} | "
         f"Fibonacci Perna Real ({snap.perna_fib_direcao} de {_fmt_preco(snap.fib_fundo, m, c)} a {_fmt_preco(snap.fib_topo, m, c)}): "
         f"Fib 38.2% = {_fmt_preco(snap.fib_382, m, c)} | Fib 50.0% = {_fmt_preco(snap.fib_500, m, c)} | Fib 61.8% = {_fmt_preco(snap.fib_618, m, c)} | "
-        f"Suporte 1: {_fmt_preco(snap.suporte_consolidado_1, m, c)} ({snap.toques_suporte}x testado) | Suporte 2: {_fmt_preco(snap.suporte_consolidado_2, m, c)} | "
-        f"Resistência 1 (Alvo 1): {_fmt_preco(snap.resistencia_consolidada_1, m, c)} | Resistência 2 (Alvo 2): {_fmt_preco(snap.resistencia_consolidada_2, m, c)} | "
-        f"Stop Técnico: {_fmt_preco(plano.stop_loss, m, c)} (-{plano.risco_percentual:.1f}% · Payoff {snap.payoff_sr_real:.2f}:1) | "
         f"EMA 9: {_fmt_preco(snap.ema_9, m, c)} | EMA 21: {_fmt_preco(snap.ema_21, m, c)} | VWMA: {_fmt_preco(snap.vwma, m, c)} | SMA 200: {_fmt_preco(snap.sma_200, m, c)} | "
-        f"RSI(14): {snap.rsi:.1f} | ADX(14): {snap.adx:.1f}."
+        f"RSI(14): {snap.rsi:.1f} | ADX(14): {snap.adx:.1f}"
     )
+
+    if q is not None:
+        resumo += (
+            f" | Backtest 10 Anos: Padrão '{q.nome_padrao}' ({q.ocorrencias_similares}x · Acerto {q.win_rate_pct:.1f}% · "
+            f"EV Líquido {q.esperanca_matematica_r:+.2f}R/trade · Kelly Seguro {q.kelly_seguro_pct:.1f}%)"
+        )
+        if q.linha_macro_atual:
+            resumo += f" | Cenário Macro Atual: {q.linha_macro_atual}"
+        if q.ocorrencias_mesmo_regime > 0:
+            resumo += (
+                f" | Histórico no Mesmo Regime de Juros ({q.regime_monetario_atual}): "
+                f"{q.ocorrencias_mesmo_regime}x com Acerto {q.wr_mesmo_regime_pct:.1f}% e EV {q.ev_mesmo_regime_r:+.2f}R"
+            )
+        if q.episodios_10a_lista:
+            eps_txt = "; ".join(
+                f"{ep.get('periodo_ym')} ({float(ep.get('variacao_pct', 0)):+.1f}%): {ep.get('titulo_evento')} — {ep.get('motivo_verificado')}"
+                for ep in q.episodios_10a_lista[:2]
+            )
+            resumo += f" | Memória Histórica Verificada (10 Anos): {eps_txt}"
+
     if valor_banca_usuario and valor_banca_usuario > 0:
         resumo += " | " + _calcular_simulacao_banca_usuario(snap, plano, valor_banca_usuario)
     return resumo
@@ -4824,12 +5038,18 @@ def responder_perguntas_chat(
         resposta_html: Optional[str] = None
         if USAR_GEMINI_NO_CHAT and tem_duvida_aberta:
             contexto_ativo = _resumir_ativo_para_conversa(snap, plano, aprovado_pre, status_vies, valor_banca_usuario=valor_banca_user)
-            resposta_html = conversar_como_trader_humano_gemini(
+            resposta_cand = conversar_como_trader_humano_gemini(
                 pergunta_usuario=texto,
                 nome_usuario=nome_user,
                 contexto_dados_mercado=contexto_ativo,
                 historico_mensagens_recentes=hist_msgs,
             )
+            if resposta_cand:
+                ok_llm, motivo_llm = _validar_fidelidade_resposta_llm(resposta_cand, snap, plano, q10=q10)
+                if ok_llm:
+                    resposta_html = resposta_cand
+                else:
+                    logger.warning("[%s] Resposta LLM rejeitada pelo validador pós-LLM (%s); usando card quant.", snap.simbolo, motivo_llm)
 
         if not resposta_html or len(resposta_html) > 950:
             auditoria_fb = gerar_auditoria_quant_fallback(snap, plano)

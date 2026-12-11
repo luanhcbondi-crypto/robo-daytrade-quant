@@ -1,6 +1,6 @@
 {
   "modelo_id": "xgb_cripto_short",
-  "feature_schema_version": "xgb-quant-v1.0",
+  "feature_schema_version": "xgb-quant-v2.0",
   "feature_names": [
     "ret_1_atr",
     "ret_3_atr",
@@ -22,7 +22,15 @@
     "wick_asymmetry",
     "atr_pct_close",
     "vol_rel_20",
-    "pos_canal_45"
+    "pos_canal_45",
+    "macro_impulso_selic_63d",
+    "macro_aceleracao_ipca_6m",
+    "macro_choque_us10y_20d_z",
+    "macro_inclinacao_curva_20d",
+    "macro_impulso_fed_63d",
+    "macro_vix_zscore_60d",
+    "macro_dxy_ret_20d_z",
+    "cross_alpha_bench_20d"
   ],
   "direcao": "VENDA",
   "intervalo_base": "1d",
@@ -30,44 +38,59 @@
   "rr_alvo": 1.5,
   "mult_atr_stop": 1.8,
   "custo_r": 0.07,
-  "num_trees": 20,
-  "platt_a": 0.996507,
-  "platt_b": 0.085854,
-  "oos_samples": 20624,
+  "num_trees": 122,
+  "platt_a": 0.925156,
+  "platt_b": 0.04952,
+  "oos_samples": 22452,
   "oos_folds": 5,
   "oos_base_win_rate": 0.449,
-  "oos_roc_auc": 0.5425,
-  "oos_brier_score": 0.2456,
-  "oos_logloss": 0.6843,
-  "oos_avg_win_net_r": 0.9009,
-  "oos_avg_loss_net_r": 0.8796,
-  "oos_top_quartile_ev_r": -0.0214,
+  "oos_roc_auc": 0.5517,
+  "oos_brier_score": 0.2449,
+  "oos_logloss": 0.6828,
+  "oos_avg_win_net_r": 0.9005,
+  "oos_avg_loss_net_r": 0.8797,
+  "oos_top_quartile_ev_r": 0.0114,
+  "qualidade_oos_aprovada": true,
   "top_features_gain": [
     [
+      "macro_impulso_fed_63d",
+      55.470191955566406
+    ],
+    [
       "rsi_14",
-      75.78949737548828
+      53.5560417175293
     ],
     [
       "dist_ema21_atr",
-      58.77909469604492
+      41.33631896972656
     ],
     [
       "di_spread",
-      48.56037521362305
+      34.22817611694336
     ],
     [
-      "spread_ema9_21_atr",
-      39.72024917602539
+      "cross_alpha_bench_20d",
+      30.820432662963867
     ],
     [
-      "ret_5_atr",
-      38.51686477661133
-    ],
-    [
-      "ret_10_atr",
-      34.62249755859375
+      "ret_20_atr",
+      29.088191986083984
     ]
   ],
-  "trained_until_utc": "2026-11-26T00:00:00+00:00",
-  "created_at_utc": "2026-12-10T22:26:32.894257+00:00"
+  "trained_until_utc": "2026-11-27T00:00:00+00:00",
+  "created_at_utc": "2026-12-11T12:11:15.033987+00:00",
+  "ativos_treinados": [
+    "BTCUSDT(3434x,Yahoo Finance 10Y)",
+    "ETHUSDT(3101x,Yahoo Finance 10Y)",
+    "SOLUSDT(2218x,Yahoo Finance 10Y)",
+    "BNBUSDT(3101x,Yahoo Finance 10Y)",
+    "XRPUSDT(3101x,Yahoo Finance 10Y)",
+    "ADAUSDT(3101x,Yahoo Finance 10Y)",
+    "DOGEUSDT(3101x,Yahoo Finance 10Y)",
+    "AVAXUSDT(2055x,Yahoo Finance 10Y)",
+    "LINKUSDT(3101x,Yahoo Finance 10Y)",
+    "SUIUSDT(1100x,Binance Vision 10Y)",
+    "DOTUSDT(2086x,Yahoo Finance 10Y)",
+    "NEARUSDT(2031x,Yahoo Finance 10Y)"
+  ]
 }

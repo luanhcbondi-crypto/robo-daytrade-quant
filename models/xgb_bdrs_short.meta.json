@@ -1,0 +1,96 @@
+{
+  "modelo_id": "xgb_bdrs_short",
+  "feature_schema_version": "xgb-quant-v2.0",
+  "feature_names": [
+    "ret_1_atr",
+    "ret_3_atr",
+    "ret_5_atr",
+    "ret_10_atr",
+    "ret_20_atr",
+    "dist_ema9_atr",
+    "dist_ema21_atr",
+    "dist_sma50_atr",
+    "dist_sma200_atr",
+    "spread_ema9_21_atr",
+    "spread_ema21_sma200_atr",
+    "rsi_14",
+    "delta_rsi_3",
+    "macd_hist_atr",
+    "adx_14",
+    "di_spread",
+    "candle_body_ratio",
+    "wick_asymmetry",
+    "atr_pct_close",
+    "vol_rel_20",
+    "pos_canal_45",
+    "macro_impulso_selic_63d",
+    "macro_aceleracao_ipca_6m",
+    "macro_choque_us10y_20d_z",
+    "macro_inclinacao_curva_20d",
+    "macro_impulso_fed_63d",
+    "macro_vix_zscore_60d",
+    "macro_dxy_ret_20d_z",
+    "cross_alpha_bench_20d"
+  ],
+  "direcao": "VENDA",
+  "intervalo_base": "1d",
+  "horizonte_bars": 12,
+  "rr_alvo": 1.5,
+  "mult_atr_stop": 1.8,
+  "custo_r": 0.08,
+  "num_trees": 15,
+  "platt_a": 1.0,
+  "platt_b": 0.0,
+  "oos_samples": 15863,
+  "oos_folds": 5,
+  "oos_base_win_rate": 0.405,
+  "oos_roc_auc": 0.4936,
+  "oos_brier_score": 0.245,
+  "oos_logloss": 0.6838,
+  "oos_avg_win_net_r": 1.0057,
+  "oos_avg_loss_net_r": 0.9382,
+  "oos_top_quartile_ev_r": -0.2308,
+  "qualidade_oos_aprovada": false,
+  "top_features_gain": [
+    [
+      "macro_impulso_fed_63d",
+      127.7450942993164
+    ],
+    [
+      "macro_aceleracao_ipca_6m",
+      93.31719207763672
+    ],
+    [
+      "macro_impulso_selic_63d",
+      84.49569702148438
+    ],
+    [
+      "macro_choque_us10y_20d_z",
+      82.26016235351562
+    ],
+    [
+      "pos_canal_45",
+      45.59580993652344
+    ],
+    [
+      "atr_pct_close",
+      36.36265182495117
+    ]
+  ],
+  "trained_until_utc": "2026-11-19T13:00:00+00:00",
+  "created_at_utc": "2026-12-11T12:11:27.790069+00:00",
+  "ativos_treinados": [
+    "NVDC34(1670x,Yahoo Finance 10Y)",
+    "IVVB11(2271x,Yahoo Finance 10Y)",
+    "AAPL34(2272x,Yahoo Finance 10Y)",
+    "TSLA34(2245x,Yahoo Finance 10Y)",
+    "MSFT34(2272x,Yahoo Finance 10Y)",
+    "AMZO34(2272x,Yahoo Finance 10Y)",
+    "GOGL34(2272x,Yahoo Finance 10Y)",
+    "M1TA34(2272x,Yahoo Finance 10Y)",
+    "NFLX34(2272x,Yahoo Finance 10Y)",
+    "MELI34(1648x,Yahoo Finance 10Y)",
+    "BERK34(2272x,Yahoo Finance 10Y)",
+    "DISB34(2272x,Yahoo Finance 10Y)"
+  ]
+}

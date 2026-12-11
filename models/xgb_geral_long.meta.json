@@ -1,6 +1,6 @@
 {
   "modelo_id": "xgb_geral_long",
-  "feature_schema_version": "xgb-quant-v1.0",
+  "feature_schema_version": "xgb-quant-v2.0",
   "feature_names": [
     "ret_1_atr",
     "ret_3_atr",
@@ -22,7 +22,15 @@
     "wick_asymmetry",
     "atr_pct_close",
     "vol_rel_20",
-    "pos_canal_45"
+    "pos_canal_45",
+    "macro_impulso_selic_63d",
+    "macro_aceleracao_ipca_6m",
+    "macro_choque_us10y_20d_z",
+    "macro_inclinacao_curva_20d",
+    "macro_impulso_fed_63d",
+    "macro_vix_zscore_60d",
+    "macro_dxy_ret_20d_z",
+    "cross_alpha_bench_20d"
   ],
   "direcao": "COMPRA",
   "intervalo_base": "1d",
@@ -30,44 +38,45 @@
   "rr_alvo": 1.5,
   "mult_atr_stop": 1.8,
   "custo_r": 0.07,
-  "num_trees": 33,
-  "platt_a": 0.366298,
-  "platt_b": -0.15859,
-  "oos_samples": 57695,
+  "num_trees": 27,
+  "platt_a": 0.21181,
+  "platt_b": -0.144867,
+  "oos_samples": 75817,
   "oos_folds": 5,
-  "oos_base_win_rate": 0.4583,
-  "oos_roc_auc": 0.51,
-  "oos_brier_score": 0.2482,
-  "oos_logloss": 0.6895,
-  "oos_avg_win_net_r": 1.0205,
-  "oos_avg_loss_net_r": 0.8772,
-  "oos_top_quartile_ev_r": 0.0243,
+  "oos_base_win_rate": 0.462,
+  "oos_roc_auc": 0.5032,
+  "oos_brier_score": 0.2485,
+  "oos_logloss": 0.6902,
+  "oos_avg_win_net_r": 1.0141,
+  "oos_avg_loss_net_r": 0.8719,
+  "oos_top_quartile_ev_r": -0.0101,
+  "qualidade_oos_aprovada": false,
   "top_features_gain": [
     [
+      "macro_impulso_selic_63d",
+      134.9454803466797
+    ],
+    [
+      "macro_impulso_fed_63d",
+      84.18904876708984
+    ],
+    [
+      "macro_choque_us10y_20d_z",
+      73.26458740234375
+    ],
+    [
       "dist_ema21_atr",
-      89.79720306396484
+      54.988773345947266
     ],
     [
       "pos_canal_45",
-      43.1708984375
-    ],
-    [
-      "dist_sma200_atr",
-      43.06429672241211
-    ],
-    [
-      "spread_ema9_21_atr",
-      42.29926300048828
+      44.882591247558594
     ],
     [
       "spread_ema21_sma200_atr",
-      41.841400146484375
-    ],
-    [
-      "di_spread",
-      40.454227447509766
+      41.37505340576172
     ]
   ],
-  "trained_until_utc": "2026-11-26T00:00:00+00:00",
-  "created_at_utc": "2026-12-10T22:26:45.104447+00:00"
+  "trained_until_utc": "2026-11-27T00:00:00+00:00",
+  "created_at_utc": "2026-12-11T12:11:42.794330+00:00"
 }
