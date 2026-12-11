@@ -1,30 +1,14 @@
 {
-  "atualizado_em": "2026-12-11T09:54:01.729560-03:00",
+  "atualizado_em": "2026-12-11T10:06:13.507396-03:00",
   "bot_id": "9165595548",
-  "ultimo_update_id": 607063410,
+  "ultimo_update_id": 607063435,
   "sinais": [],
   "conversas_chat": {
     "-1004386607559": {
-      "ultimo_ts": 1796992126.388919,
-      "ultimo_simbolo": "PETR4",
+      "ultimo_ts": 1796993837.21516,
+      "ultimo_simbolo": "IBOV",
       "aguardando_ativo_usuarios": {},
       "mensagens": [
-        {
-          "autor": "Espartano",
-          "texto": "Vale3"
-        },
-        {
-          "autor": "Robô Magnata",
-          "texto": "📊 VALE3 (1D) — R$ 58,23 (-0.63%)\n♟️ Teoria dos Jogos: 🟡 ORDEM NO PULLBACK (Defesa Anti-Violinada)\n\n🧬 Padrão (9.9 anos): Tendência de Baixa Confirmada (140x · Acerto 37,9%)\n📈 Esperança Matemática: -0,06R/trade\n⚖️ Risco/Retorno: 1 : 1,5\n\n🎯 Entrada: Pullback em Fib 61.8% (R$ 66,76) ou Suporte R$ 56,81\n🛑 Stop: R$ 60,12 (-3.2%)\n🚀 Alvo 1: R$ 55,39  ·  Alvo 2: R$ 53,87"
-        },
-        {
-          "autor": "Espartano",
-          "texto": "/sugestao@OsMagnatasdaB3bot"
-        },
-        {
-          "autor": "Robô Magnata",
-          "texto": "🏆 Melhor Padrão · SWING TRADE (COMPRA)\n📊 USDBRL (1D) — R$ 5,7426 (+1.16%)\n♟️ Teoria dos Jogos: 🟡 ORDEM NO PULLBACK (Defesa Anti-Violinada)\n🌐 Macro: Fed 4,24% · US10Y 4,93% (Curva +0,15pp) · VIX 25,3 (SELETIVO)\n\n🧬 Padrão (10.0a): Topo Esticado em Resistência (115x · Acerto 47,8%)\n📈 Esperança Mat.: +0,11R/trade · Risco/Retorno: 1 : 3,6 · Banca ótima: 2,8%\n\n🎯 Entrada: Pullback Comprador em R$ 5,4800 "
-        },
         {
           "autor": "Espartano",
           "texto": "Petr4, 15min"
@@ -40,6 +24,22 @@
         {
           "autor": "Robô Magnata",
           "texto": "📊 PETR4 (1D) — R$ 41,42 (+0.58%)\n♟️ Teoria dos Jogos: ⚪ FICAR DE FORA (EV ≤ 0 · Proteger Banca)\n\n🧬 Padrão (10.0 anos): Pullback Vendedor na EMA/Fib (40x · Acerto 34,4%)\n📈 Esperança Matemática: -0,27R/trade (líquida de custos)\n🌐 Macro: Selic 13,75% (IPCA 4,6% · Real +9,1%) · Fed 4,24% · VIX 25,3\n🕰️ Memória 10a: Juro Restritivo: 21x (Acerto 33,3% · EV -0,23R) · Choque 10a: 03/2020 (-58,0% · Choque G"
+        },
+        {
+          "autor": "PEREGR1NO",
+          "texto": "a barra de 15 min do primeiro dia útil de Fevereiro de 2021 foi positiva ou negativa"
+        },
+        {
+          "autor": "Robô Magnata",
+          "texto": "📊 PETR4 (15M) — R$ 41,66 (+0.43%)\n🎯 Decisão Quant: ⚪ FICAR DE FORA (EV ≤ 0 · Proteger Banca)\n\n🧬 Padrão (86 dias): Consolidação Lateral (Sem Tendência) (41x · Acerto 39,0% (±15%))\n📈 Esperança Matemática: -0,55R/trade (líquida de custos)\n🌐 Fluxo Intraday: Brent US$ 83,85 (-6,7%) · Dólar R$ 5,74 (+0,6%) · ADR PBR -1,5% · VIX 25,3 (SELETIVO)\n⚖️ Estrutura S/R: Sup R$ 41,49 · Fib 61.8% R$ 41,49 · Res R$"
+        },
+        {
+          "autor": "PEREGR1NO",
+          "texto": "WIN"
+        },
+        {
+          "autor": "Robô Magnata",
+          "texto": "📊 IBOV (15M) — 165.566 pts (+0.21%)\n🎯 Decisão Quant: ⚪ FICAR DE FORA (EV ≤ 0 · Proteger Banca)\n\n🧬 Padrão (86 dias): Tendência de Baixa Confirmada (45x · Acerto 44,4% (±14%))\n📈 Esperança Matemática: -0,04R/trade (líquida de custos)\n🌐 Fluxo Intraday: Dólar R$ 5,74 (+0,6%) · EWZ -3,8% · VIX 25,3 (SELETIVO)\n⚖️ Estrutura S/R: Sup 165.253 pts · Fib 61.8% 167.761 pts · Res 166.313 pts\n\n🛡️ Decisão: Sem en"
         }
       ]
     }
